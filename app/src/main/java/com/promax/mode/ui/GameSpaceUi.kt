@@ -492,7 +492,7 @@ private fun PortraitNavigation(onGame: () -> Unit, onHub: () -> Unit, onProfile:
                 .clickable(onClick = onHub),
             contentAlignment = Alignment.Center
         ) {
-            Text("♟", color = Color.White, fontSize = 24.sp)
+            Text("🎮", color = Color.White, fontSize = 24.sp)
         }
         Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.clickable(onClick = onProfile)) {
             Text("◎", color = GameMuted, fontSize = 19.sp)
