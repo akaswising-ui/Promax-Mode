@@ -35,10 +35,6 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleOwner
-import androidx.lifecycle.LifecycleRegistry
-import androidx.lifecycle.ViewTreeLifecycleOwner
 import com.promax.mode.GameSpaceActivity
 import com.promax.mode.ui.PromaxFloatingOverlayPanel
 import com.promax.mode.MainActivity
@@ -104,18 +100,6 @@ private class RingGaugeView(context: android.content.Context, private val captio
     }
 }
 
-private class OverlayCompositionOwner : LifecycleOwner {
-    override val lifecycle: LifecycleRegistry = LifecycleRegistry(this)
-
-    fun resume() {
-        lifecycle.currentState = Lifecycle.State.RESUMED
-    }
-
-    fun destroy() {
-        lifecycle.currentState = Lifecycle.State.DESTROYED
-    }
-}
-
 class GameAssistantService : Service() {
     companion object {
         const val ACTION_STOP = "com.promax.mode.action.STOP_OVERLAY"
@@ -131,7 +115,6 @@ class GameAssistantService : Service() {
     private var edgeHandle: TextView? = null
     private var panel: LinearLayout? = null
     private var composePanel: ComposeView? = null
-    private var composeLifecycleOwner: OverlayCompositionOwner? = null
     private var metricsView: TextView? = null
     private var panelParams: WindowManager.LayoutParams? = null
     private var handleParams: WindowManager.LayoutParams? = null
@@ -311,9 +294,7 @@ class GameAssistantService : Service() {
         if (composePanel != null || panel != null || !PermissionTools.hasOverlay(this)) return
 
         val prefs = getSharedPreferences("promax_settings", MODE_PRIVATE)
-        val lifecycleOwner = OverlayCompositionOwner()
         val composeView = ComposeView(this).apply {
-            ViewTreeLifecycleOwner.set(this, lifecycleOwner)
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
             setContent {
                 com.promax.mode.ui.PromaxGameSpaceTheme {
@@ -376,11 +357,8 @@ class GameAssistantService : Service() {
 
         try {
             windowManager?.addView(composeView, layout)
-            lifecycleOwner.resume()
-            composeLifecycleOwner = lifecycleOwner
             composePanel = composeView
         } catch (_: Exception) {
-            lifecycleOwner.destroy()
             composeView.disposeComposition()
             composePanel = null
         }
@@ -908,8 +886,6 @@ class GameAssistantService : Service() {
             composePanel = null
             try { windowManager?.removeView(compose) } catch (_: Exception) {}
             compose.disposeComposition()
-            composeLifecycleOwner?.destroy()
-            composeLifecycleOwner = null
         }
 
         val current = panel
