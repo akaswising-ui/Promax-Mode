@@ -5,7 +5,7 @@ plugins {
 
 android {
     namespace = "com.promax.mode"
-    compileSdk = 36
+    compileSdk = 37
     ndkVersion = "30.0.16248370"
 
     defaultConfig {
