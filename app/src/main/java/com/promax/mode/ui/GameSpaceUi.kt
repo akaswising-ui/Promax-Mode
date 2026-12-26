@@ -1,6 +1,7 @@
 package com.promax.mode.ui
 
 import android.content.Context
+import android.media.AudioManager
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas as AndroidCanvas
@@ -43,6 +44,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
@@ -575,6 +577,18 @@ fun PromaxFloatingOverlayPanel(
     onExitToHub: () -> Unit
 ) {
     val context = LocalContext.current
+    val audioManager = remember(context) {
+        context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    }
+    val maxMusicVolume = remember(audioManager) {
+        audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+    }
+    var musicVolume by remember(audioManager) {
+        mutableStateOf(
+            audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+                .toFloat() / maxMusicVolume.toFloat()
+        )
+    }
     var voiceSettings by remember { mutableStateOf(VoiceControlStore.load(context)) }
     var dndEnabled by remember { mutableStateOf(initialDndEnabled) }
     var metrics by remember { mutableStateOf(DeviceMetrics(null, 0, 0, null)) }
@@ -687,6 +701,36 @@ fun PromaxFloatingOverlayPanel(
                 val applied = onDndChange(requested)
                 if (applied) dndEnabled = requested
             })
+        }
+        Row(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Color(0xFF17243A))
+                .padding(horizontal = 11.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("VOLUME", color = GameText, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.weight(1f))
+                    Text(
+                        "${(musicVolume * 100f).toInt()}%",
+                        color = GameCyan,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                Slider(
+                    value = musicVolume,
+                    onValueChange = { value ->
+                        musicVolume = value
+                        val streamValue = (value * maxMusicVolume).toInt().coerceIn(0, maxMusicVolume)
+                        runCatching {
+                            audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, streamValue, 0)
+                        }
+                    },
+                    valueRange = 0f..1f
+                )
+            }
+            Text("◖))", color = GameCyan, fontSize = 16.sp, modifier = Modifier.padding(start = 8.dp))
         }
         Button(
             onClick = onExitToHub,
