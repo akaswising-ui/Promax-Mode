@@ -33,6 +33,10 @@ import android.widget.SeekBar
 import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
+import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.ViewCompositionStrategy
+import com.promax.mode.GameSpaceActivity
+import com.promax.mode.ui.PromaxFloatingOverlayPanel
 import com.promax.mode.MainActivity
 import com.promax.mode.audio.VoiceControlSettings
 import com.promax.mode.audio.VoiceControlStore
@@ -106,6 +110,7 @@ class GameAssistantService : Service() {
     private var windowManager: WindowManager? = null
     private var edgeHandle: TextView? = null
     private var panel: LinearLayout? = null
+    private var composePanel: ComposeView? = null
     private var metricsView: TextView? = null
     private var panelParams: WindowManager.LayoutParams? = null
     private var handleParams: WindowManager.LayoutParams? = null
@@ -200,7 +205,7 @@ class GameAssistantService : Service() {
                             val dx = downX - event.rawX
                             val dy = kotlin.math.abs(downY - event.rawY)
                             if (dx > dp(35) || (kotlin.math.abs(dx) < dp(12) && dy < dp(35))) {
-                                showPanel()
+                                showComposePanel()
                             }
                             return true
                         }
@@ -228,6 +233,81 @@ class GameAssistantService : Service() {
         } catch (_: Exception) {
             edgeHandle = null
             handleParams = null
+        }
+    }
+
+
+    private fun showComposePanel() {
+        if (composePanel != null || panel != null || !PermissionTools.hasOverlay(this)) return
+
+        val prefs = getSharedPreferences("promax_settings", MODE_PRIVATE)
+        val composeView = ComposeView(this).apply {
+            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
+            setContent {
+                com.promax.mode.ui.PromaxGameSpaceTheme {
+                    PromaxFloatingOverlayPanel(
+                        gameName = activeGameLabel,
+                        initialDndEnabled = prefs.getBoolean("silence_calls", false),
+                        onDndChange = { requested ->
+                            val applied = if (requested) {
+                                if (!PermissionTools.hasNotificationPolicyAccess(this@GameAssistantService)) {
+                                    PermissionTools.openNotificationPolicySettings(this@GameAssistantService)
+                                    false
+                                } else {
+                                    DndController.silenceCalls(this@GameAssistantService, true)
+                                }
+                            } else {
+                                DndController.silenceCalls(this@GameAssistantService, false)
+                            }
+                            if (applied) {
+                                prefs.edit().putBoolean("silence_calls", requested).apply()
+                            } else {
+                                Toast.makeText(
+                                    this@GameAssistantService,
+                                    "DND permission is required to change this setting.",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                            applied
+                        },
+                        onExitToHub = {
+                            removePanel()
+                            startActivity(
+                                Intent(this@GameAssistantService, GameSpaceActivity::class.java)
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                            )
+                            stopSelf()
+                        }
+                    )
+                }
+            }
+        }
+
+        val landscape = resources.displayMetrics.widthPixels > resources.displayMetrics.heightPixels
+        val screenWidth = resources.displayMetrics.widthPixels
+        val screenHeight = resources.displayMetrics.heightPixels
+        val panelWidth = if (landscape) minOf(dp(340), (screenWidth * 0.42f).toInt())
+            else minOf(dp(310), (screenWidth * 0.88f).toInt())
+        val panelHeight = minOf(dp(590), (screenHeight * 0.88f).toInt())
+        val layout = WindowManager.LayoutParams(
+            panelWidth,
+            panelHeight,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.END or Gravity.CENTER_VERTICAL
+            x = dp(8)
+            y = 0
+        }
+
+        try {
+            windowManager?.addView(composeView, layout)
+            composePanel = composeView
+        } catch (_: Exception) {
+            composeView.disposeComposition()
+            composePanel = null
         }
     }
 
@@ -748,16 +828,25 @@ class GameAssistantService : Service() {
     }
 
     private fun removePanel() {
-        val current = panel ?: return
-        browser?.stopLoading()
-        browser?.destroy()
-        browser = null
-        try {
-            current.animate().translationX(current.width.toFloat()).setDuration(120).withEndAction {
+        val compose = composePanel
+        if (compose != null) {
+            composePanel = null
+            try { windowManager?.removeView(compose) } catch (_: Exception) {}
+            compose.disposeComposition()
+        }
+
+        val current = panel
+        if (current != null) {
+            browser?.stopLoading()
+            browser?.destroy()
+            browser = null
+            try {
+                current.animate().translationX(current.width.toFloat()).setDuration(120).withEndAction {
+                    try { windowManager?.removeView(current) } catch (_: Exception) {}
+                }.start()
+            } catch (_: Exception) {
                 try { windowManager?.removeView(current) } catch (_: Exception) {}
-            }.start()
-        } catch (_: Exception) {
-            try { windowManager?.removeView(current) } catch (_: Exception) {}
+            }
         }
         panel = null
         panelParams = null

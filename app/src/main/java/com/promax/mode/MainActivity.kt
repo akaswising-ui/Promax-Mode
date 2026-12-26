@@ -88,15 +88,18 @@ import kotlinx.coroutines.withContext
 class MainActivity : ComponentActivity() {
     companion object {
         const val EXTRA_OPEN_VOICE_STUDIO = "com.promax.mode.extra.OPEN_VOICE_STUDIO"
+        const val EXTRA_OPEN_GAME_LIBRARY = "com.promax.mode.extra.OPEN_GAME_LIBRARY"
+        const val EXTRA_OPEN_ACCESS = "com.promax.mode.extra.OPEN_ACCESS"
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         ShizukuController.initialize(this)
-        val initialTab = if (intent?.getBooleanExtra(EXTRA_OPEN_VOICE_STUDIO, false) == true) {
-            AppTab.VOICE
-        } else {
-            AppTab.HOME
+        val initialTab = when {
+            intent?.getBooleanExtra(EXTRA_OPEN_VOICE_STUDIO, false) == true -> AppTab.VOICE
+            intent?.getBooleanExtra(EXTRA_OPEN_GAME_LIBRARY, false) == true -> AppTab.GAMES
+            intent?.getBooleanExtra(EXTRA_OPEN_ACCESS, false) == true -> AppTab.ACCESS
+            else -> AppTab.HOME
         }
         setContent { PromaxApp(initialTab) }
     }
