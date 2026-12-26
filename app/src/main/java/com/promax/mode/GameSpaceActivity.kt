@@ -15,6 +15,8 @@ import com.promax.mode.ui.PromaxGameSpaceTheme
 class GameSpaceActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        window.statusBarColor = android.graphics.Color.rgb(7, 12, 24)
+        window.navigationBarColor = android.graphics.Color.rgb(8, 15, 29)
         setContent {
             PromaxGameSpaceTheme {
                 GameHubScreen(

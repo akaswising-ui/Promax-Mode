@@ -24,6 +24,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
@@ -123,7 +125,7 @@ fun GameHubScreen(
     var activeSection by remember { mutableStateOf("FEATURES") }
 
     BoxWithConstraints(
-        Modifier.fillMaxSize().background(
+        Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().background(
             Brush.verticalGradient(listOf(Color(0xFF090F20), GameBackground, Color(0xFF050914)))
         )
     ) {
@@ -360,8 +362,9 @@ private fun GamePoster(
     val context = LocalContext.current
     val icon = remember(app.packageName) { loadAppIcon(context, app.packageName) }
     val tileHeight = if (compact) 108.dp else 118.dp
+    val cardWidthModifier = if (compact) modifier.fillMaxWidth() else modifier.width(124.dp)
     Column(
-        modifier = modifier.width(if (compact) 112.dp else 124.dp)
+        modifier = cardWidthModifier
             .clip(RoundedCornerShape(14.dp))
             .background(Color(0xFF18243A))
             .border(1.dp, Color(0xFF30435E), RoundedCornerShape(14.dp))
