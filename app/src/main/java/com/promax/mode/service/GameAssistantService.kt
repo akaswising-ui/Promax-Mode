@@ -52,6 +52,8 @@ import com.promax.mode.monitor.DeviceMetricsReader
 import com.promax.mode.monitor.ForegroundGameDetector
 import com.promax.mode.permissions.DndController
 import com.promax.mode.permissions.PermissionTools
+import com.promax.mode.domain.model.GameSessionPhase
+import com.promax.mode.domain.session.GameSessionStateMachine
 
 private class RingGaugeView(context: android.content.Context, private val caption: String) : View(context) {
     private val density = resources.displayMetrics.density
@@ -122,6 +124,8 @@ class GameAssistantService : Service() {
     }
 
     private val handler = Handler(Looper.getMainLooper())
+    private val sessionStateMachine = GameSessionStateMachine()
+    private var noSelectedGameSinceMs: Long = 0L
     private val metricsReader by lazy { DeviceMetricsReader(this) }
     private var windowManager: WindowManager? = null
     private var edgeHandle: TextView? = null
@@ -148,14 +152,32 @@ class GameAssistantService : Service() {
             if (foreground != null && games.contains(foreground) &&
                 PermissionTools.hasOverlay(this@GameAssistantService)
             ) {
+                noSelectedGameSinceMs = 0L
+                moveSessionToForegroundGame(foreground)
                 activeGameLabel = runCatching {
                     packageManager.getApplicationLabel(packageManager.getApplicationInfo(foreground, 0)).toString().uppercase()
                 }.getOrDefault(foreground.substringAfterLast(".").uppercase())
                 showEdgeHandle()
                 refreshMetrics()
             } else {
-                removePanel()
-                removeHandle()
+                if (noSelectedGameSinceMs == 0L) {
+                    noSelectedGameSinceMs = System.currentTimeMillis()
+                    if (sessionStateMachine.state.value.phase == GameSessionPhase.IN_GAME) {
+                        sessionStateMachine.pauseOrSwitch()
+                    }
+                }
+                if (System.currentTimeMillis() - noSelectedGameSinceMs >= 3_500L) {
+                    val phase = sessionStateMachine.state.value.phase
+                    if (phase != GameSessionPhase.IDLE && phase != GameSessionPhase.EXITING_GAME) {
+                        sessionStateMachine.beginExit("No selected game is in the foreground")
+                    }
+                    restoreSessionDnd()
+                    removePanel()
+                    removeHandle()
+                    if (sessionStateMachine.state.value.phase == GameSessionPhase.EXITING_GAME) {
+                        sessionStateMachine.finishExit()
+                    }
+                }
             }
             handler.postDelayed(this, monitorInterval())
         }
@@ -186,6 +208,37 @@ class GameAssistantService : Service() {
         handler.removeCallbacks(pollTask)
         handler.post(pollTask)
         return START_STICKY
+    }
+
+    private fun moveSessionToForegroundGame(packageName: String) {
+        val current = sessionStateMachine.state.value
+        if (current.packageName == packageName) {
+            if (current.phase == GameSessionPhase.PAUSED_OR_SWITCHED) {
+                sessionStateMachine.resume()
+            } else if (current.phase == GameSessionPhase.STARTING_GAME) {
+                sessionStateMachine.markInGame()
+            }
+            return
+        }
+
+        if (current.phase != GameSessionPhase.IDLE) {
+            sessionStateMachine.beginExit("Switched to another selected game")
+            if (sessionStateMachine.state.value.phase == GameSessionPhase.EXITING_GAME) {
+                sessionStateMachine.finishExit()
+            }
+        }
+        if (sessionStateMachine.begin(packageName)) {
+            sessionStateMachine.markInGame()
+        }
+    }
+
+    private fun restoreSessionDnd() {
+        val prefs = getSharedPreferences("promax_settings", MODE_PRIVATE)
+        if (prefs.getBoolean("silence_calls", false)) {
+            if (DndController.silenceCalls(this, false)) {
+                prefs.edit().putBoolean("silence_calls", false).apply()
+            }
+        }
     }
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
@@ -917,12 +970,8 @@ class GameAssistantService : Service() {
         handler.removeCallbacks(pollTask)
         removePanel()
         removeHandle()
-        val prefs = getSharedPreferences("promax_settings", MODE_PRIVATE)
-        if (prefs.getBoolean("silence_calls", false)) {
-            DndController.silenceCalls(this, false)
-        }
-        prefs.edit()
-            .putBoolean("silence_calls", false)
+        restoreSessionDnd()
+        getSharedPreferences("promax_settings", MODE_PRIVATE).edit()
             .putBoolean("block_notifications", false)
             .apply()
         stopForeground(STOP_FOREGROUND_REMOVE)

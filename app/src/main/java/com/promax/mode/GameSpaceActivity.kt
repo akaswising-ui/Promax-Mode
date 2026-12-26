@@ -2,9 +2,12 @@ package com.promax.mode
 
 import android.content.Intent
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import com.promax.mode.data.GameAppRepository
+import com.promax.mode.permissions.PermissionTools
+import com.promax.mode.service.GameAssistantService
 import com.promax.mode.ui.GameHubScreen
 import com.promax.mode.ui.PromaxGameSpaceTheme
 
@@ -46,9 +49,25 @@ class GameSpaceActivity : ComponentActivity() {
     }
 
     private fun launchGame(packageName: String) {
-        val launchIntent = packageManager.getLaunchIntentForPackage(packageName)
-        if (launchIntent != null) {
-            startActivity(launchIntent)
+        val launchIntent = packageManager.getLaunchIntentForPackage(packageName) ?: return
+        val saved = GameAppRepository.savedPackages(this)
+        if (packageName !in saved) {
+            GameAppRepository.savePackages(this, saved + packageName)
         }
+
+        if (PermissionTools.hasOverlay(this) && PermissionTools.hasUsageAccess(this)) {
+            runCatching {
+                startForegroundService(Intent(this, GameAssistantService::class.java))
+            }.onFailure {
+                Toast.makeText(this, "Game launched, but the floating assistant could not start.", Toast.LENGTH_LONG).show()
+            }
+        } else {
+            Toast.makeText(
+                this,
+                "Game launched. Enable Display over other apps and Usage Access from Profile to show the Game Assistant.",
+                Toast.LENGTH_LONG
+            ).show()
+        }
+        startActivity(launchIntent)
     }
 }
