@@ -129,7 +129,7 @@ fun GameHubScreen(
             Brush.verticalGradient(listOf(Color(0xFF090F20), GameBackground, Color(0xFF050914)))
         )
     ) {
-        if (maxWidth >= 700.dp) {
+        if (maxWidth > maxHeight) {
             LandscapeHub(
                 games = selected,
                 allApps = launchableApps,
@@ -137,7 +137,8 @@ fun GameHubScreen(
                 onSectionChange = { activeSection = it },
                 onOpenLibrary = onOpenLibrary,
                 onOpenVoiceStudio = onOpenVoiceStudio,
-                onLaunchGame = onLaunchGame
+                onLaunchGame = onLaunchGame,
+                compact = maxWidth < 600.dp
             )
         } else {
             PortraitHub(
@@ -159,7 +160,8 @@ private fun HubHeader(
     landscape: Boolean,
     onSearch: () -> Unit,
     onVoice: () -> Unit,
-    onSettings: () -> Unit
+    onSettings: () -> Unit,
+    compact: Boolean = false
 ) {
     Row(
         Modifier.fillMaxWidth().padding(horizontal = if (landscape) 18.dp else 20.dp, vertical = 12.dp),
@@ -175,7 +177,7 @@ private fun HubHeader(
         Spacer(Modifier.width(11.dp))
         Text("GAME HUB", color = GameText, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold)
         Spacer(Modifier.weight(1f))
-        HeaderAction("⌕", onSearch)
+        if (!compact) HeaderAction("⌕", onSearch)
         HeaderAction("♬", onVoice)
         HeaderAction("⚙", onSettings)
     }
@@ -290,11 +292,12 @@ private fun LandscapeHub(
     onSectionChange: (String) -> Unit,
     onOpenLibrary: () -> Unit,
     onOpenVoiceStudio: () -> Unit,
-    onLaunchGame: (String) -> Unit
+    onLaunchGame: (String) -> Unit,
+    compact: Boolean
 ) {
     Row(Modifier.fillMaxSize()) {
         Column(
-            Modifier.width(64.dp).fillMaxSize().background(Color(0xFF080F20)),
+            Modifier.width(if (compact) 44.dp else 64.dp).fillMaxSize().background(Color(0xFF080F20)),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(15.dp)
         ) {
@@ -309,7 +312,7 @@ private fun LandscapeHub(
             Text("PRO", color = GameMuted, fontSize = 9.sp, modifier = Modifier.padding(bottom = 14.dp))
         }
         Column(Modifier.weight(1f).fillMaxSize()) {
-            HubHeader(true, onSearch = onOpenLibrary, onVoice = onOpenVoiceStudio, onSettings = onOpenLibrary)
+            HubHeader(true, onSearch = onOpenLibrary, onVoice = onOpenVoiceStudio, onSettings = onOpenLibrary, compact = compact)
             SectionSelector(activeSection, onSectionChange, Modifier.padding(horizontal = 4.dp))
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 10.dp),
@@ -324,7 +327,7 @@ private fun LandscapeHub(
                 EmptyGameLibrary(onOpenLibrary)
             } else {
                 LazyVerticalGrid(
-                    columns = GridCells.Adaptive(minSize = 116.dp),
+                    columns = GridCells.Adaptive(minSize = if (compact) 82.dp else 116.dp),
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                     contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 18.dp, end = 18.dp, bottom = 18.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -336,7 +339,7 @@ private fun LandscapeHub(
                 }
             }
         }
-        GlobalVoiceSettingsPanel(onOpenVoiceStudio, Modifier.width(236.dp).fillMaxSize())
+        GlobalVoiceSettingsPanel(onOpenVoiceStudio, Modifier.width(if (compact) 164.dp else 236.dp).fillMaxSize(), compact = compact)
     }
 }
 
@@ -502,18 +505,19 @@ private fun PortraitNavigation(onGame: () -> Unit, onHub: () -> Unit, onProfile:
 }
 
 @Composable
-private fun GlobalVoiceSettingsPanel(onOpenVoiceStudio: () -> Unit, modifier: Modifier = Modifier) {
+private fun GlobalVoiceSettingsPanel(onOpenVoiceStudio: () -> Unit, modifier: Modifier = Modifier, compact: Boolean = false) {
     val context = LocalContext.current
     var settings by remember { mutableStateOf(VoiceControlStore.load(context)) }
     Column(
-        modifier.padding(start = 8.dp, end = 12.dp, top = 56.dp, bottom = 18.dp)
+        modifier.padding(start = if (compact) 5.dp else 8.dp, end = if (compact) 6.dp else 12.dp, top = if (compact) 28.dp else 56.dp, bottom = 12.dp)
             .clip(RoundedCornerShape(17.dp)).background(Color(0xFF18233A))
-            .border(1.dp, Color(0xFF354767), RoundedCornerShape(17.dp)).padding(13.dp),
+            .border(1.dp, Color(0xFF354767), RoundedCornerShape(17.dp)).padding(if (compact) 8.dp else 13.dp)
+            .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text("Global Voice Settings", color = GameText, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                Text("Global Voice Settings", color = GameText, fontSize = if (compact) 10.sp else 13.sp, fontWeight = FontWeight.Bold, maxLines = 2, lineHeight = 12.sp)
                 Text("Voice preset controls", color = GameMuted, fontSize = 9.sp)
             }
             Switch(
@@ -528,7 +532,6 @@ private fun GlobalVoiceSettingsPanel(onOpenVoiceStudio: () -> Unit, modifier: Mo
             settings = it
             VoiceControlStore.save(context, it)
         })
-        Spacer(Modifier.weight(1f))
         Text("Open Voice Studio  ›", color = GameCyan, fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.clickable(onClick = onOpenVoiceStudio))
     }
 }
