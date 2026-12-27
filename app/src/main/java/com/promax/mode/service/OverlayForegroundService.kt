@@ -59,6 +59,9 @@ class OverlayForegroundService : Service() {
     private var metricsView: TextView? = null
     private var bulletView: TextView? = null
     private var modeView: TextView? = null
+    private val modeButtons = linkedMapOf<BoosterMode, TextView>()
+    private var brightnessLocked = false
+    private var originalBrightnessMode = -1
     private var lockView: View? = null
     private var filterView: View? = null
     private var targetPackage = ""
@@ -183,9 +186,9 @@ class OverlayForegroundService : Service() {
 
     private fun showEdgeGrip() {
         if (handleView != null) return
-        val grip = text("‹", 25f, Color.WHITE, true).apply {
+        val grip = text("‹", 18f, Color.WHITE, true).apply {
             gravity = Gravity.CENTER
-            background = rounded(Color.rgb(14, 180, 185), 18)
+            background = rounded(0xB828D8CF.toInt(), 12)
             alpha = 0.92f
             var downX = 0f
             setOnTouchListener { _, event ->
@@ -195,7 +198,7 @@ class OverlayForegroundService : Service() {
                         true
                     }
                     MotionEvent.ACTION_UP -> {
-                        if (event.rawX - downX > dp(12)) openSidebar() else toggleSidebar()
+                        if (downX - event.rawX > dp(12)) openSidebar() else toggleSidebar()
                         true
                     }
                     MotionEvent.ACTION_CANCEL -> true
@@ -204,15 +207,15 @@ class OverlayForegroundService : Service() {
             }
         }
         val params = WindowManager.LayoutParams(
-            dp(23),
-            dp(106),
+            dp(14),
+            dp(96),
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         ).apply {
-            gravity = Gravity.TOP or Gravity.LEFT
+            gravity = Gravity.TOP or Gravity.RIGHT
             x = 0
             y = dp(105)
         }
@@ -236,35 +239,73 @@ class OverlayForegroundService : Service() {
             return
         }
 
+        modeButtons.clear()
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-            background = rounded(0xF20B1728.toInt(), 22)
+            setPadding(dp(13), dp(12), dp(13), dp(12))
+            background = rounded(0xE80B0F19.toInt(), 24)
         }
 
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        val heading = text("GAME ASSISTANT", 12f, Color.rgb(69, 231, 232), true)
+        val heading = text("GAME ASSISTANT", 13f, Color.rgb(64, 235, 217), true)
         heading.layoutParams = LinearLayout.LayoutParams(0, WindowManager.LayoutParams.WRAP_CONTENT, 1f)
         header.addView(heading)
+        header.addView(text("LIVE SESSION", 8f, 0xFF9DB7C9.toInt(), true))
         header.addView(text("×", 23f, Color.WHITE, true).apply {
             gravity = Gravity.CENTER
             setOnClickListener { sidebar?.visibility = View.GONE }
         })
         root.addView(header)
 
-        metricsView = text("Reading system status…", 11f, Color.WHITE)
-        metricsView?.background = rounded(0xFF18283D.toInt(), 12)
-        root.addView(metricsView)
+        val subheading = text("SYSTEM MONITOR  •  " + targetPackage, 8f, 0xFF8DA4BB.toInt())
+        root.addView(subheading)
 
-        modeView = text("PERFORMANCE  •  " + modeTitle(), 10f, Color.rgb(69, 231, 232), true)
-        modeView?.setOnClickListener { cycleMode() }
-        modeView?.background = rounded(0xFF1B3149.toInt(), 12)
-        root.addView(modeView)
+        val panels = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(5), 0, dp(5))
+        }
 
-        root.addView(text("BRIGHTNESS", 9f, 0xFF9FB4CC.toInt(), true))
+        val metricsPanel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(9), dp(8), dp(7), dp(8))
+            background = rounded(0xD91B2B3D.toInt(), 15)
+        }
+        metricsPanel.addView(text("DEVICE METRICS", 9f, 0xFF67E8DF.toInt(), true))
+        metricsView = text(
+            "CPU LOAD    —\nGPU LOAD   —\nGAME FPS  —\nRAM             —\nBATTERY     —\nNETWORK   —",
+            10f,
+            Color.WHITE,
+            true
+        ).apply {
+            setPadding(dp(3), dp(8), dp(3), dp(6))
+            setLineSpacing(dp(5).toFloat(), 1f)
+        }
+        metricsPanel.addView(metricsView)
+        panels.addView(metricsPanel, LinearLayout.LayoutParams(0, dp(174), 1.18f))
+
+        val modePanel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(8), dp(8), dp(8), dp(8))
+            background = rounded(0xD91B2B3D.toInt(), 15)
+        }
+        modePanel.addView(text("PERFORMANCE", 9f, 0xFF67E8DF.toInt(), true))
+        modeView = text("ACTIVE  •  " + modeTitle(), 8f, 0xFFB7C8D9.toInt(), true).apply {
+            setPadding(dp(2), dp(6), dp(2), dp(8))
+        }
+        modePanel.addView(modeView)
+        addModeButton(modePanel, "LOW POWER", BoosterMode.BATTERY_SAVER)
+        addModeButton(modePanel, "BALANCED", BoosterMode.BALANCED)
+        addModeButton(modePanel, "PRO GAMER", BoosterMode.PERFORMANCE)
+        panels.addView(
+            modePanel,
+            LinearLayout.LayoutParams(0, dp(174), 0.92f).apply { leftMargin = dp(7) }
+        )
+        root.addView(panels)
+
+        root.addView(text("BRIGHTNESS CONTROL", 9f, 0xFF9FB4CC.toInt(), true))
         val seek = SeekBar(this).apply {
             max = 255
             progress = runCatching {
@@ -286,25 +327,45 @@ class OverlayForegroundService : Service() {
         }
         root.addView(seek)
 
+        root.addView(text("QUICK TOOLS", 9f, 0xFF9FB4CC.toInt(), true))
         addTileRow(root, listOf(
-            "DND / FOCUS" to {
+            "BLOCK ALERTS" to {
                 usedTools.add("DND")
-                if (!BoosterEngine.toggleDnd(this)) showToast("Grant Notification Policy access to control DND.")
+                if (!BoosterEngine.toggleDnd(this)) {
+                    showToast("Grant Notification Policy access to control Do Not Disturb.")
+                }
             },
             "SCREENSHOT" to {
                 usedTools.add("SCREENSHOT")
                 openCapture("screenshot")
-            },
-            "RECORD" to {
-                usedTools.add("SCREEN_RECORDING")
-                openCapture("record")
             }
         ))
         addTileRow(root, listOf(
-            "TOUCH LOCK" to {
+            "RECORD SCREEN" to {
+                usedTools.add("SCREEN_RECORDING")
+                openCapture("record")
+            },
+            "TOUCH GUARD" to {
                 usedTools.add("TOUCH_LOCK")
                 toggleTouchLock()
+            }
+        ))
+        addTileRow(root, listOf(
+            "BRIGHTNESS LOCK" to {
+                usedTools.add("BRIGHTNESS_LOCK")
+                toggleBrightnessLock()
             },
+            "CALL RULES" to {
+                showToast("Call rejection needs dialer/OEM privileges. DND only silences calls according to Android call rules.")
+                runCatching {
+                    startActivity(
+                        Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    )
+                }
+            }
+        ))
+        addTileRow(root, listOf(
             "ROTATION" to {
                 usedTools.add("ROTATION")
                 if (!BoosterEngine.toggleAutoRotate(this)) {
@@ -317,21 +378,17 @@ class OverlayForegroundService : Service() {
             }
         ))
         addTileRow(root, listOf(
-            "HAPTIC TEST" to {
-                usedTools.add("HAPTIC")
-                vibrateTest()
-            },
-            "MUSIC ◀" to {
+            "MUSIC PREV" to {
                 usedTools.add("MUSIC_PREVIOUS")
                 dispatchMediaAction(MediaAction.PREVIOUS)
             },
-            "MUSIC ▶" to {
+            "MUSIC PLAY" to {
                 usedTools.add("MUSIC_PLAY_PAUSE")
                 dispatchMediaAction(MediaAction.PLAY_PAUSE)
             }
         ))
         addTileRow(root, listOf(
-            "MUSIC ▶▶" to {
+            "MUSIC NEXT" to {
                 usedTools.add("MUSIC_NEXT")
                 dispatchMediaAction(MediaAction.NEXT)
             },
@@ -343,26 +400,29 @@ class OverlayForegroundService : Service() {
                     openNotificationAccessSettings()
                 }
                 renderBullet(readLatestBullet())
-            },
-            "END SESSION" to { stopSession() }
+            }
         ))
 
-        bulletView = text("Bullet notifications are off.", 10f, 0xFFADC0D5.toInt())
+        bulletView = text("Bullet notifications are off.", 9f, 0xFFADC0D5.toInt())
         bulletView?.background = rounded(0xFF17263A.toInt(), 10)
         root.addView(bulletView)
 
         root.addView(
             text(
-                "OEM-only: CPU/GPU overclock, bypass charging, HyperRendering, app voice injection and hardware game highlights are not exposed by standard Android APIs on this device.",
-                9f,
+                "CPU/GPU clocks and external-game FPS are not exposed by normal Android APIs. Call rejection and OEM touch optimisation also require system or dialer privileges.",
+                8f,
                 0xFFFFC777.toInt()
             )
         )
 
-        val scroll = ScrollView(this).apply { addView(root) }
-        val maxHeight = (resources.displayMetrics.heightPixels - dp(30)).coerceAtLeast(dp(250))
+        val scroll = ScrollView(this).apply {
+            isFillViewport = true
+            addView(root)
+        }
+        val maxHeight = (resources.displayMetrics.heightPixels - dp(28)).coerceAtLeast(dp(250))
+        val panelWidth = dp(350).coerceAtMost(resources.displayMetrics.widthPixels - dp(12))
         val params = WindowManager.LayoutParams(
-            dp(310),
+            panelWidth,
             maxHeight,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
@@ -370,9 +430,9 @@ class OverlayForegroundService : Service() {
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         ).apply {
-            gravity = Gravity.TOP or Gravity.LEFT
-            x = dp(18)
-            y = dp(20)
+            gravity = Gravity.TOP or Gravity.RIGHT
+            x = 0
+            y = dp(14)
         }
 
         try {
@@ -383,6 +443,88 @@ class OverlayForegroundService : Service() {
         } catch (_: Exception) {
             showToast("The Game Assistant sidebar could not be opened.")
         }
+    }
+
+    private fun addModeButton(parent: LinearLayout, label: String, mode: BoosterMode) {
+        val button = text(label, 8f, Color.WHITE, true).apply {
+            gravity = Gravity.CENTER
+            background = rounded(
+                if (sessionMode == mode) 0xFF087D78.toInt() else 0xFF263B51.toInt(),
+                10
+            )
+            val params = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(39)
+            )
+            params.bottomMargin = dp(6)
+            layoutParams = params
+            setOnClickListener { selectMode(mode) }
+        }
+        modeButtons[mode] = button
+        parent.addView(button)
+    }
+
+    private fun selectMode(mode: BoosterMode) {
+        sessionMode = mode
+        interval = when (sessionMode) {
+            BoosterMode.PERFORMANCE -> 1000L
+            BoosterMode.BALANCED -> 2000L
+            BoosterMode.BATTERY_SAVER -> 5000L
+        }
+        modeView?.text = "ACTIVE  •  " + modeTitle()
+        modeButtons.forEach { (buttonMode, button) ->
+            button.background = rounded(
+                if (buttonMode == sessionMode) 0xFF087D78.toInt() else 0xFF263B51.toInt(),
+                10
+            )
+        }
+        handler.removeCallbacks(updateTask)
+        handler.post(updateTask)
+        showToast(modeTitle() + " selected • HUD sampling profile")
+    }
+
+    private fun toggleBrightnessLock() {
+        if (!Settings.System.canWrite(this)) {
+            BoosterEngine.requestWriteSettings(this)
+            showToast("Allow Modify system settings, then enable Brightness Lock again.")
+            return
+        }
+        if (!brightnessLocked) {
+            originalBrightnessMode = runCatching {
+                Settings.System.getInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS_MODE)
+            }.getOrDefault(Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC)
+            val changed = runCatching {
+                Settings.System.putInt(
+                    contentResolver,
+                    Settings.System.SCREEN_BRIGHTNESS_MODE,
+                    Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL
+                )
+            }.getOrDefault(false)
+            if (!changed) {
+                showToast("Android did not allow manual brightness mode.")
+                return
+            }
+            brightnessLocked = true
+            showToast("Auto brightness disabled for this game session.")
+        } else {
+            restoreBrightnessLock()
+            showToast("Original brightness mode restored.")
+        }
+    }
+
+    private fun restoreBrightnessLock() {
+        if (!brightnessLocked) return
+        if (Settings.System.canWrite(this) && originalBrightnessMode >= 0) {
+            runCatching {
+                Settings.System.putInt(
+                    contentResolver,
+                    Settings.System.SCREEN_BRIGHTNESS_MODE,
+                    originalBrightnessMode
+                )
+            }
+        }
+        brightnessLocked = false
+        originalBrightnessMode = -1
     }
 
     private fun addTileRow(parent: LinearLayout, tiles: List<Pair<String, () -> Unit>>) {
@@ -408,29 +550,26 @@ class OverlayForegroundService : Service() {
     }
 
     private fun cycleMode() {
-        sessionMode = when (sessionMode) {
+        val next = when (sessionMode) {
             BoosterMode.PERFORMANCE -> BoosterMode.BALANCED
             BoosterMode.BALANCED -> BoosterMode.BATTERY_SAVER
             BoosterMode.BATTERY_SAVER -> BoosterMode.PERFORMANCE
         }
-        interval = when (sessionMode) {
-            BoosterMode.PERFORMANCE -> 1000L
-            BoosterMode.BALANCED -> 2000L
-            BoosterMode.BATTERY_SAVER -> 5000L
-        }
-        modeView?.text = "PERFORMANCE  •  " + modeTitle()
-        handler.removeCallbacks(updateTask)
-        handler.post(updateTask)
-        showToast(modeTitle() + " • HUD sampling profile")
+        selectMode(next)
     }
 
     private fun renderMetrics(value: com.promax.mode.system.DeviceSnapshot) {
         val temp = value.batteryTemperatureC?.let { String.format("%.1f°C", it) } ?: "—"
         val battery = if (value.batteryPercent >= 0) value.batteryPercent.toString() + "%" else "—"
+        val usedRam = value.usedRamMb / 1024f
+        val totalRam = value.totalRamMb / 1024f
         metricsView?.text =
-            "RAM  " + value.usedRamMb + "/" + value.totalRamMb + " MB" +
-                "\nBAT  " + temp + "  •  " + battery + (if (value.charging) " ⚡" else "") +
-                "\nNET  " + value.network + "  •  GAME FPS  N/A"
+            "CPU LOAD     —" +
+                "\nGPU LOAD    —" +
+                "\nGAME FPS   —" +
+                "\nRAM        " + String.format("%.1f/%.1f GB", usedRam, totalRam) +
+                "\nBATTERY   " + battery + "  " + temp + (if (value.charging) " ⚡" else "") +
+                "\nNETWORK  " + value.network
     }
 
     private data class BulletMessage(val title: String, val body: String)
@@ -629,6 +768,7 @@ class OverlayForegroundService : Service() {
         if (stopped) return
         stopped = true
         handler.removeCallbacks(updateTask)
+        restoreBrightnessLock()
         BoosterEngine.restore(this)
         SessionTracker.finish(this, usedTools.joinToString(","))
         bulletEnabled = false
@@ -648,6 +788,7 @@ class OverlayForegroundService : Service() {
         handler.removeCallbacks(updateTask)
         worker.shutdownNow()
         if (!stopped) {
+            restoreBrightnessLock()
             BoosterEngine.restore(this)
             SessionTracker.finish(this, usedTools.joinToString(","))
         }

@@ -12,6 +12,9 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -22,6 +25,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
@@ -43,6 +48,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -119,10 +125,17 @@ fun GameSpaceScreen(activity: ComponentActivity) {
 
     val tracked = apps.filter { it.looksLikeGame || store.isTracked(it.packageName) }
     val candidates = apps.filterNot { it.looksLikeGame || store.isTracked(it.packageName) }.take(30)
+
+    fun launchGame(game: GameInfo) {
+        val profile = profiles[game.packageName]
+            ?: store.getProfile(game.packageName).copy(mode = settings.defaultMode)
+        viewModel.saveProfile(game.packageName, profile)
+        GameLauncher.launch(activity, game, profile, settings.overlayEnabled)
+    }
     Scaffold(
-        containerColor = Color(0xFF070D18),
+        containerColor = Color(0xFF0B0F19),
         bottomBar = {
-            NavigationBar(containerColor = Color(0xFF0D1728)) {
+            NavigationBar(containerColor = Color(0xFF111A2B)) {
                 HomeTab.values().forEach { item ->
                     NavigationBarItem(
                         selected = tab == item, onClick = { tab = item },
@@ -133,7 +146,7 @@ fun GameSpaceScreen(activity: ComponentActivity) {
             }
         }
     ) { insets ->
-        Column(Modifier.fillMaxSize().padding(insets).background(Color(0xFF070D18)).padding(horizontal = 16.dp)) {
+        Column(Modifier.fillMaxSize().padding(insets).background(Color(0xFF0B0F19)).padding(horizontal = 16.dp)) {
             Spacer(Modifier.height(16.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Column {
@@ -146,31 +159,70 @@ fun GameSpaceScreen(activity: ComponentActivity) {
             Spacer(Modifier.height(12.dp))
             when (tab) {
                 HomeTab.GAMES -> {
-                    PerformanceModeCard(settings.defaultMode, viewModel::setDefaultMode)
-                    Spacer(Modifier.height(8.dp))
-                    QuickStatusCard(snapshot)
-                    Spacer(Modifier.height(12.dp))
-                    SectionHeading("Your game library", tracked.size.toString() + " tracked")
-                    Spacer(Modifier.height(8.dp))
-                    LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
-                        items(tracked, key = { it.packageName }) { game ->
-                            GameCard(game, onPlay = {
-                                val profile = profiles[game.packageName] ?: store.getProfile(game.packageName).copy(mode = settings.defaultMode)
-                                viewModel.saveProfile(game.packageName, profile)
-                                GameLauncher.launch(activity, game, profile, settings.overlayEnabled)
-                            }, onRemove = {
-                                store.setTracked(game.packageName, false); apps = GameCatalog.load(context)
-                            })
+                    LazyColumn(
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(bottom = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        item {
+                            SectionHeading(
+                                "FEATURED GAMES",
+                                if (tracked.isEmpty()) "LIBRARY EMPTY" else tracked.size.toString() + " READY"
+                            )
                         }
-                        if (candidates.isNotEmpty()) {
-                            item { SectionHeading("Add installed apps", "Manual selection") }
-                            items(candidates, key = { "candidate:" + it.packageName }) { game ->
-                                CandidateCard(game) { store.setTracked(game.packageName, true); apps = GameCatalog.load(context) }
+                        item {
+                            if (tracked.isNotEmpty()) {
+                                LazyRow(
+                                    contentPadding = PaddingValues(end = 6.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    itemsIndexed(tracked.take(10), key = { _, game -> game.packageName }) { index, game ->
+                                        FeaturedGameCard(game, index) { launchGame(game) }
+                                    }
+                                }
+                            } else {
+                                Card(
+                                    colors = CardDefaults.cardColors(containerColor = Color(0xFF111A2B)),
+                                    shape = RoundedCornerShape(22.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(Modifier.fillMaxWidth().padding(20.dp)) {
+                                        Text("YOUR GAME LIBRARY", color = Color(0xFF38E6D0), fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp)
+                                        Text("No games selected yet", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                                        Text("Add an installed game below. Its real app icon and name will appear in your carousel.", color = Color(0xFF9BAEC5), fontSize = 11.sp)
+                                    }
+                                }
                             }
                         }
                         item {
-                            OutlinedButton(onClick = { refresh() }, modifier = Modifier.fillMaxWidth()) { Text("Refresh installed apps") }
-                            Spacer(Modifier.height(12.dp))
+                            SectionHeading("PERFORMANCE PROFILE", "SESSION DEFAULT")
+                            PerformanceModeCard(settings.defaultMode, viewModel::setDefaultMode)
+                        }
+                        item { QuickStatusCard(snapshot) }
+                        item { SectionHeading("YOUR GAME LIBRARY", tracked.size.toString() + " tracked") }
+                        items(tracked, key = { it.packageName }) { game ->
+                            GameCard(
+                                game = game,
+                                onPlay = { launchGame(game) },
+                                onRemove = {
+                                    store.setTracked(game.packageName, false)
+                                    apps = GameCatalog.load(context)
+                                }
+                            )
+                        }
+                        if (candidates.isNotEmpty()) {
+                            item { SectionHeading("DISCOVER INSTALLED GAMES", "ADD TO LIBRARY") }
+                            items(candidates, key = { "candidate:" + it.packageName }) { game ->
+                                CandidateCard(game) {
+                                    store.setTracked(game.packageName, true)
+                                    apps = GameCatalog.load(context)
+                                }
+                            }
+                        }
+                        item {
+                            OutlinedButton(onClick = { refresh() }, modifier = Modifier.fillMaxWidth()) {
+                                Text("Refresh installed apps")
+                            }
                         }
                     }
                 }
@@ -248,6 +300,58 @@ fun GameSpaceScreen(activity: ComponentActivity) {
                     })
                     InfoCard("In-game voice changer limit", "This preview applies effects inside Game Space. Stock Android on Vivo does not expose a public API for injecting modified microphone audio into another game's voice chat. Stop the preview before opening game voice chat.")
                     Spacer(Modifier.weight(1f))
+                }
+            }
+        }
+    }
+}
+
+
+@Composable
+private fun FeaturedGameCard(game: GameInfo, index: Int, onPlay: () -> Unit) {
+    val palettes = listOf(
+        listOf(Color(0xFF0C7771), Color(0xFF10243B)),
+        listOf(Color(0xFF244A89), Color(0xFF171D37)),
+        listOf(Color(0xFF8B4C25), Color(0xFF271A30)),
+        listOf(Color(0xFF653F91), Color(0xFF15253E)),
+        listOf(Color(0xFF176A80), Color(0xFF12243C))
+    )
+    val colors = palettes[index % palettes.size]
+    Card(
+        modifier = Modifier.width(292.dp).height(232.dp),
+        shape = RoundedCornerShape(24.dp),
+        colors = CardDefaults.cardColors(containerColor = Color.Transparent),
+        elevation = CardDefaults.cardElevation(defaultElevation = 7.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Brush.linearGradient(colors))
+                .padding(16.dp)
+        ) {
+            Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.SpaceBetween) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("GAME SPACE", color = Color(0xFFB8FFF1), fontSize = 10.sp, fontWeight = FontWeight.Black, letterSpacing = 1.7.sp)
+                    Text("0" + (index + 1).toString(), color = Color.White.copy(alpha = 0.75f), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                }
+                Column {
+                    Text(
+                        game.displayName.take(2).uppercase(),
+                        color = Color.White.copy(alpha = 0.16f),
+                        fontSize = 58.sp,
+                        fontWeight = FontWeight.Black,
+                        lineHeight = 60.sp
+                    )
+                    Text(game.displayName, color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1)
+                    Text("READY TO PLAY  •  " + game.packageName, color = Color.White.copy(alpha = 0.72f), fontSize = 8.sp, maxLines = 1)
+                    Spacer(Modifier.height(10.dp))
+                    Button(onClick = onPlay, modifier = Modifier.fillMaxWidth()) {
+                        Text("START GAME  →", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    }
                 }
             }
         }
