@@ -35,3 +35,11 @@ Application ID remains com.promax.mode; visible app name is Game Space.
 - The notification includes an End session action. When Usage Access is allowed, the service watches foreground-app transitions and restores saved DND/brightness settings after the game leaves the foreground.
 - If the overlay permission is missing, session monitoring can still run without drawing a floating view. If Usage Access is missing, the ongoing notification remains the manual End session fallback.
 - The game hub uses a dark, three-mode dashboard arrangement inspired by common OEM Game Space layouts; it does not use realme branding or proprietary artwork.
+
+
+## Game Assistant sidebar in 1.2.0
+- The in-game assistant opens from a left-edge swipe grip and provides a scrollable quick-tools panel.
+- Real API-backed controls include DND, screen brightness, auto-rotation, touch-lock overlay, screenshot and screen recording (Android consent required), colour-filter overlay, haptic test and active media-session controls when Notification Access is granted.
+- Optional bullet notifications use a user-enabled Notification Listener and only read a fixed allow-list of messaging packages. They are disabled until the user grants Notification Access.
+- Permission Center covers Usage Access, Display over other apps, Notification Policy/DND, POST_NOTIFICATIONS, Modify system settings, Notification Access and Microphone.
+- CPU/GPU clocks, another app's FPS, bypass charging, OEM HyperRendering, privileged touch/gesture suppression and system-wide in-game microphone injection are shown as unavailable on standard Android APIs rather than fake working switches.

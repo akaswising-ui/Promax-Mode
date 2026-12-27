@@ -29,6 +29,7 @@ object GameLauncher {
             .putExtra(OverlayForegroundService.EXTRA_PACKAGE, game.packageName)
             .putExtra(OverlayForegroundService.EXTRA_INTERVAL, profile.hudIntervalMs)
             .putExtra(OverlayForegroundService.EXTRA_SESSION_ID, sessionId)
+            .putExtra(OverlayForegroundService.EXTRA_MODE, profile.mode.name)
             .putExtra(OverlayForegroundService.EXTRA_SHOW_OVERLAY, overlayEnabled)
 
         try {
