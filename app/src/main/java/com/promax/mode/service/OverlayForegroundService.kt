@@ -35,6 +35,7 @@ import android.widget.TextView
 import android.widget.Toast
 import com.promax.mode.model.BoosterMode
 import com.promax.mode.system.BoosterEngine
+import com.promax.mode.system.DeviceCompatibility
 import com.promax.mode.system.TelemetryReader
 import com.promax.mode.data.SessionTracker
 import java.util.concurrent.Executors
@@ -137,9 +138,10 @@ class OverlayForegroundService : Service() {
             endIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
+        val compatibility = DeviceCompatibility.inspect(this)
         val notification = Notification.Builder(this, CHANNEL_ID)
             .setContentTitle("Game Assistant session active")
-            .setContentText("Open the sidebar or tap End session to restore normal settings.")
+            .setContentText("${compatibility.deviceLabel} • Open sidebar or tap End session to restore settings.")
             .setSmallIcon(android.R.drawable.ic_menu_view)
             .setOngoing(true)
             .setContentIntent(endPending)
@@ -152,10 +154,10 @@ class OverlayForegroundService : Service() {
             startForeground(NOTIFICATION_ID, notification)
         }
 
-        if (showOverlayRequested && Settings.canDrawOverlays(this)) {
+        if (showOverlayRequested && compatibility.overlayPermissionGranted) {
             showEdgeGrip()
         } else if (showOverlayRequested) {
-            Toast.makeText(this, "Allow Display over other apps to use the in-game sidebar.", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, "Allow Display over other apps for ${compatibility.deviceLabel} to use the in-game sidebar.", Toast.LENGTH_LONG).show()
         }
 
         handler.removeCallbacks(updateTask)
