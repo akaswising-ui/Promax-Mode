@@ -49,6 +49,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.promax.mode.data.GameSessionEntity
+import com.promax.mode.data.GlobalGameSettings
+import com.promax.mode.model.GameProfile
+import java.text.DateFormat
+import java.util.Date
 import com.promax.mode.data.ProfileStore
 import com.promax.mode.model.BoosterMode
 import com.promax.mode.model.GameInfo
@@ -67,6 +74,10 @@ private enum class HomeTab(val title: String, val glyph: String) {
 fun GameSpaceScreen(activity: ComponentActivity) {
     val context = LocalContext.current
     val store = remember { ProfileStore(context) }
+    val viewModel: GameSpaceViewModel = hiltViewModel()
+    val profiles by viewModel.profiles.collectAsStateWithLifecycle()
+    val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val sessions by viewModel.recentSessions.collectAsStateWithLifecycle()
     var tab by remember { mutableStateOf(HomeTab.GAMES) }
     var apps by remember { mutableStateOf(GameCatalog.load(context)) }
     var snapshot by remember { mutableStateOf(TelemetryReader.read(context)) }
@@ -126,7 +137,11 @@ fun GameSpaceScreen(activity: ComponentActivity) {
                     Spacer(Modifier.height(8.dp))
                     LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
                         items(tracked, key = { it.packageName }) { game ->
-                            GameCard(game, onPlay = { GameLauncher.launch(activity, game, store) }, onRemove = {
+                            GameCard(game, onPlay = {
+                                val profile = profiles[game.packageName] ?: store.getProfile(game.packageName)
+                                viewModel.saveProfile(game.packageName, profile)
+                                GameLauncher.launch(activity, game, profile, settings.overlayEnabled)
+                            }, onRemove = {
                                 store.setTracked(game.packageName, false); apps = GameCatalog.load(context)
                             })
                         }
@@ -146,7 +161,20 @@ fun GameSpaceScreen(activity: ComponentActivity) {
                     SectionHeading("Game profiles", "Saved per app")
                     Spacer(Modifier.height(8.dp))
                     LazyColumn(verticalArrangement = Arrangement.spacedBy(9.dp), modifier = Modifier.weight(1f)) {
-                        items(tracked, key = { it.packageName }) { game -> ProfileCard(game, store) }
+                        item {
+                            GlobalSettingsCard(
+                                settings = settings,
+                                onOverlayChange = viewModel::setOverlayEnabled,
+                                onDefaultModeChange = viewModel::setDefaultMode
+                            )
+                        }
+                        items(tracked, key = { it.packageName }) { game ->
+                            ProfileCard(
+                                game = game,
+                                initialProfile = profiles[game.packageName] ?: store.getProfile(game.packageName),
+                                onChange = { updated -> viewModel.saveProfile(game.packageName, updated) }
+                            )
+                        }
                         item { InfoCard("Automation", "When you tap Play, the saved profile is loaded. DND and brightness are applied only when permitted, then restored when the session ends.") }
                     }
                 }
@@ -154,6 +182,8 @@ fun GameSpaceScreen(activity: ComponentActivity) {
                     SectionHeading("Device telemetry", "Live system readings")
                     Spacer(Modifier.height(8.dp))
                     TelemetryPanel(snapshot, latency) { refresh() }
+                    Spacer(Modifier.height(10.dp))
+                    SessionHistoryCard(sessions)
                     InfoCard("FPS and temperature limits", "Android does not expose another app's live FPS or CPU/GPU temperature to an ordinary app. This panel reports RAM, battery temperature and network state; external-game FPS is unavailable.")
                     Spacer(Modifier.weight(1f))
                 }
@@ -253,36 +283,163 @@ private fun CandidateCard(game: GameInfo, onAdd: () -> Unit) {
     }
 }
 @Composable
-private fun ProfileCard(game: GameInfo, store: ProfileStore) {
-    var profile by remember(game.packageName) { mutableStateOf(store.getProfile(game.packageName)) }
+private fun ProfileCard(
+    game: GameInfo,
+    initialProfile: GameProfile,
+    onChange: (GameProfile) -> Unit
+) {
+    var profile by remember(game.packageName) { mutableStateOf(initialProfile) }
+
     Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF111E31)), shape = RoundedCornerShape(16.dp)) {
         Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(game.displayName, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 BoosterMode.values().forEach { mode ->
-                    FilterChip(selected = profile.mode == mode, onClick = {
-                        profile = profile.copy(mode = mode); store.saveProfile(game.packageName, profile)
-                    }, label = { Text(when (mode) {
-                        BoosterMode.PERFORMANCE -> "Pro"
-                        BoosterMode.BALANCED -> "Balanced"
-                        BoosterMode.BATTERY_SAVER -> "Saver"
-                    }, fontSize = 9.sp) })
+                    FilterChip(
+                        selected = profile.mode == mode,
+                        onClick = {
+                            val updated = profile.copy(mode = mode)
+                            profile = updated
+                            onChange(updated)
+                        },
+                        label = {
+                            Text(
+                                when (mode) {
+                                    BoosterMode.PERFORMANCE -> "Pro"
+                                    BoosterMode.BALANCED -> "Balanced"
+                                    BoosterMode.BATTERY_SAVER -> "Saver"
+                                },
+                                fontSize = 9.sp
+                            )
+                        }
+                    )
                 }
             }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 Text("Do Not Disturb", color = Color(0xFFDDE6F1), fontSize = 11.sp)
-                Switch(checked = profile.dndEnabled, onCheckedChange = {
-                    profile = profile.copy(dndEnabled = it); store.saveProfile(game.packageName, profile)
-                })
+                Switch(
+                    checked = profile.dndEnabled,
+                    onCheckedChange = { enabled ->
+                        val updated = profile.copy(dndEnabled = enabled)
+                        profile = updated
+                        onChange(updated)
+                    }
+                )
             }
-            Text("Preferred brightness " + (profile.brightness * 100).toInt() + "%", color = Color(0xFF9DB0C6), fontSize = 10.sp)
-            Slider(value = profile.brightness, onValueChange = {
-                profile = profile.copy(brightness = it); store.saveProfile(game.packageName, profile)
-            }, valueRange = 0.25f..1f)
-            Text("Modes tune HUD sampling; they do not overclock CPU/GPU.", color = Color(0xFF8296B0), fontSize = 9.sp)
+            Text(
+                "Preferred brightness " + (profile.brightness * 100).toInt() + "%",
+                color = Color(0xFF9DB0C6),
+                fontSize = 10.sp
+            )
+            Slider(
+                value = profile.brightness,
+                onValueChange = { value ->
+                    val updated = profile.copy(brightness = value)
+                    profile = updated
+                    onChange(updated)
+                },
+                valueRange = 0.25f..1f
+            )
+            Text(
+                "Modes tune Game Space sampling and supported settings; they do not overclock the CPU or GPU.",
+                color = Color(0xFF8296B0),
+                fontSize = 9.sp
+            )
         }
     }
 }
+
+@Composable
+private fun GlobalSettingsCard(
+    settings: GlobalGameSettings,
+    onOverlayChange: (Boolean) -> Unit,
+    onDefaultModeChange: (BoosterMode) -> Unit
+) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = Color(0xFF111E31)),
+        shape = RoundedCornerShape(16.dp)
+    ) {
+        Column(
+            Modifier.fillMaxWidth().padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text("Game Space controls", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("Floating HUD on Play", color = Color(0xFFDDE6F1), fontSize = 11.sp)
+                    Text("Starts the overlay when Android permission is available.", color = Color(0xFF8296B0), fontSize = 9.sp)
+                }
+                Switch(checked = settings.overlayEnabled, onCheckedChange = onOverlayChange)
+            }
+            Text("Default game mode", color = Color(0xFF9DB0C6), fontSize = 10.sp)
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                BoosterMode.values().forEach { mode ->
+                    FilterChip(
+                        selected = settings.defaultMode == mode,
+                        onClick = { onDefaultModeChange(mode) },
+                        label = {
+                            Text(
+                                when (mode) {
+                                    BoosterMode.PERFORMANCE -> "Pro"
+                                    BoosterMode.BALANCED -> "Balanced"
+                                    BoosterMode.BATTERY_SAVER -> "Saver"
+                                },
+                                fontSize = 9.sp
+                            )
+                        }
+                    )
+                }
+            }
+            Text(
+                "Session end always attempts to restore the brightness and DND state saved before Play.",
+                color = Color(0xFF8296B0),
+                fontSize = 9.sp
+            )
+        }
+    }
+}
+
+@Composable
+private fun SessionHistoryCard(sessions: List<GameSessionEntity>) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = Color(0xFF111E31)),
+        shape = RoundedCornerShape(17.dp)
+    ) {
+        Column(
+            Modifier.fillMaxWidth().padding(13.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text("Recent sessions", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+            if (sessions.isEmpty()) {
+                Text("Your completed game sessions will appear here.", color = Color(0xFF8FA2BA), fontSize = 10.sp)
+            } else {
+                sessions.take(5).forEach { session ->
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(session.packageName, color = Color(0xFFDCE7F3), fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                        val duration = session.durationMs / 60000L
+                        val time = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT)
+                            .format(Date(session.startedAt))
+                        Text(
+                            time + " • " + duration + " min • " + session.mode +
+                                if (session.endedAt == null) " • Incomplete" else " • Saved",
+                            color = Color(0xFF8296B0),
+                            fontSize = 9.sp
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun TelemetryPanel(snapshot: com.promax.mode.system.DeviceSnapshot, latency: Long?, onRefresh: () -> Unit) {
     Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF111E31)), shape = RoundedCornerShape(17.dp)) {

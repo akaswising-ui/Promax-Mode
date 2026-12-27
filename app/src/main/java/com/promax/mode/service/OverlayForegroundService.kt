@@ -2,6 +2,7 @@ package com.promax.mode.service
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.Service
 import android.app.usage.UsageEvents
 import android.app.usage.UsageStatsManager
@@ -24,11 +25,15 @@ import android.widget.TextView
 import android.widget.Toast
 import com.promax.mode.system.BoosterEngine
 import com.promax.mode.system.TelemetryReader
+import com.promax.mode.data.SessionTracker
 
 class OverlayForegroundService : Service() {
     companion object {
         const val EXTRA_PACKAGE = "target_package"
         const val EXTRA_INTERVAL = "hud_interval"
+        const val EXTRA_SESSION_ID = "session_id"
+        const val EXTRA_SHOW_OVERLAY = "show_overlay"
+        const val ACTION_END_SESSION = "com.promax.mode.action.END_SESSION"
         private const val CHANNEL_ID = "game_space_hud"
         private const val NOTIFICATION_ID = 7301
     }
@@ -39,6 +44,8 @@ class OverlayForegroundService : Service() {
     private var metrics: TextView? = null
     private var lockView: View? = null
     private var targetPackage = ""
+    private var showOverlayRequested = true
+    private val usedTools = linkedSetOf<String>()
     private var interval = 2000L
     private var lastSeen = System.currentTimeMillis()
     private var stopped = false
@@ -60,19 +67,35 @@ class OverlayForegroundService : Service() {
         }
     }
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        targetPackage = intent?.getStringExtra(EXTRA_PACKAGE)
-            ?: getSharedPreferences("active_game_session", MODE_PRIVATE).getString("package", "").orEmpty()
-        interval = (intent?.getLongExtra(EXTRA_INTERVAL, 2000L) ?: 2000L).coerceIn(1000L, 5000L)
-        val notice = Notification.Builder(this, CHANNEL_ID)
-            .setContentTitle("Game Space HUD active").setContentText("Floating controls are running.")
-            .setSmallIcon(android.R.drawable.ic_menu_view).setOngoing(true).build()
-        if (Build.VERSION.SDK_INT >= 34) startForeground(NOTIFICATION_ID, notice, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
-        else startForeground(NOTIFICATION_ID, notice)
-        if (!Settings.canDrawOverlays(this)) {
+        if (intent?.action == ACTION_END_SESSION) {
             stopSession()
             return START_NOT_STICKY
         }
-        showOverlay()
+        targetPackage = intent?.getStringExtra(EXTRA_PACKAGE)
+            ?: getSharedPreferences("active_game_session", MODE_PRIVATE).getString("package", "").orEmpty()
+        interval = (intent?.getLongExtra(EXTRA_INTERVAL, 2000L) ?: 2000L).coerceIn(1000L, 5000L)
+        showOverlayRequested = intent?.getBooleanExtra(EXTRA_SHOW_OVERLAY, true) ?: true
+        val endSessionIntent = Intent(this, OverlayForegroundService::class.java)
+            .setAction(ACTION_END_SESSION)
+        val endSessionPendingIntent = PendingIntent.getService(
+            this,
+            NOTIFICATION_ID,
+            endSessionIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val notice = Notification.Builder(this, CHANNEL_ID)
+            .setContentTitle("Game Space session active")
+            .setContentText("Tap End session to restore your normal settings.")
+            .setSmallIcon(android.R.drawable.ic_menu_view)
+            .setOngoing(true)
+            .setContentIntent(endSessionPendingIntent)
+            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "End session", endSessionPendingIntent)
+            .build()
+        if (Build.VERSION.SDK_INT >= 34) startForeground(NOTIFICATION_ID, notice, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+        else startForeground(NOTIFICATION_ID, notice)
+        if (showOverlayRequested && Settings.canDrawOverlays(this)) {
+            showOverlay()
+        }
         handler.removeCallbacks(updateTask)
         handler.post(updateTask)
         return START_NOT_STICKY
@@ -107,12 +130,12 @@ class OverlayForegroundService : Service() {
         metrics = makeText("Reading telemetry…", 11f, Color.WHITE)
         box.addView(metrics)
         val row1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        row1.addView(action("DND") { BoosterEngine.toggleDnd(this) })
-        row1.addView(action("LOCK") { toggleTouchLock() })
+        row1.addView(action("DND") { usedTools.add("DND"); BoosterEngine.toggleDnd(this) })
+        row1.addView(action("LOCK") { usedTools.add("TOUCH_LOCK"); toggleTouchLock() })
         box.addView(row1)
         val row2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        row2.addView(action("SHOT") { openCapture("screenshot") })
-        row2.addView(action("REC") { openCapture("record") })
+        row2.addView(action("SHOT") { usedTools.add("SCREENSHOT"); openCapture("screenshot") })
+        row2.addView(action("REC") { usedTools.add("SCREEN_RECORDING"); openCapture("record") })
         row2.addView(action("END") { stopSession() })
         box.addView(row2)
         val boxParams = WindowManager.LayoutParams(
@@ -179,6 +202,7 @@ class OverlayForegroundService : Service() {
     private fun stopSession() {
         if (stopped) return
         stopped = true; handler.removeCallbacks(updateTask); BoosterEngine.restore(this)
+        SessionTracker.finish(this, usedTools.joinToString(","))
         runCatching { lockView?.let { wm.removeView(it) } }
         runCatching { panel?.let { wm.removeView(it) } }
         runCatching { handle?.let { wm.removeView(it) } }
@@ -187,7 +211,10 @@ class OverlayForegroundService : Service() {
     }
     override fun onDestroy() {
         handler.removeCallbacks(updateTask)
-        if (!stopped) BoosterEngine.restore(this)
+        if (!stopped) {
+            BoosterEngine.restore(this)
+            SessionTracker.finish(this, usedTools.joinToString(","))
+        }
         runCatching { lockView?.let { wm.removeView(it) } }
         runCatching { panel?.let { wm.removeView(it) } }
         runCatching { handle?.let { wm.removeView(it) } }

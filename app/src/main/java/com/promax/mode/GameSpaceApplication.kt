@@ -1,7 +1,6 @@
 package com.promax.mode
 
 import android.app.Application
-import androidx.hilt.work.HiltWorkerFactory
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
