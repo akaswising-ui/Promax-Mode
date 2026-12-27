@@ -129,16 +129,18 @@ fun GameSpaceScreen(activity: ComponentActivity) {
                     modifier = Modifier.background(Color(0xFF29DDE0), RoundedCornerShape(16.dp)).padding(horizontal = 15.dp, vertical = 11.dp))
             }
             Spacer(Modifier.height(12.dp))
-            PermissionPanel(context, notificationsPermission)
-            Spacer(Modifier.height(12.dp))
             when (tab) {
                 HomeTab.GAMES -> {
+                    PerformanceModeCard(settings.defaultMode, viewModel::setDefaultMode)
+                    Spacer(Modifier.height(8.dp))
+                    QuickStatusCard(snapshot)
+                    Spacer(Modifier.height(12.dp))
                     SectionHeading("Your game library", tracked.size.toString() + " tracked")
                     Spacer(Modifier.height(8.dp))
                     LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
                         items(tracked, key = { it.packageName }) { game ->
                             GameCard(game, onPlay = {
-                                val profile = profiles[game.packageName] ?: store.getProfile(game.packageName)
+                                val profile = profiles[game.packageName] ?: store.getProfile(game.packageName).copy(mode = settings.defaultMode)
                                 viewModel.saveProfile(game.packageName, profile)
                                 GameLauncher.launch(activity, game, profile, settings.overlayEnabled)
                             }, onRemove = {
@@ -161,6 +163,7 @@ fun GameSpaceScreen(activity: ComponentActivity) {
                     SectionHeading("Game profiles", "Saved per app")
                     Spacer(Modifier.height(8.dp))
                     LazyColumn(verticalArrangement = Arrangement.spacedBy(9.dp), modifier = Modifier.weight(1f)) {
+                        item { PermissionPanel(context, notificationsPermission) }
                         item {
                             GlobalSettingsCard(
                                 settings = settings,
@@ -171,7 +174,7 @@ fun GameSpaceScreen(activity: ComponentActivity) {
                         items(tracked, key = { it.packageName }) { game ->
                             ProfileCard(
                                 game = game,
-                                initialProfile = profiles[game.packageName] ?: store.getProfile(game.packageName),
+                                initialProfile = profiles[game.packageName] ?: store.getProfile(game.packageName).copy(mode = settings.defaultMode),
                                 onChange = { updated -> viewModel.saveProfile(game.packageName, updated) }
                             )
                         }
@@ -283,12 +286,92 @@ private fun CandidateCard(game: GameInfo, onAdd: () -> Unit) {
     }
 }
 @Composable
+private fun PerformanceModeCard(
+    selected: BoosterMode,
+    onModeChange: (BoosterMode) -> Unit
+) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = Color(0xFF111E31)),
+        shape = RoundedCornerShape(18.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            Modifier.fillMaxWidth().padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("PERFORMANCE MODE", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                Text("Per-game override in Profiles", color = Color(0xFF8FA2BA), fontSize = 8.sp)
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                BoosterMode.values().forEach { mode ->
+                    FilterChip(
+                        selected = selected == mode,
+                        onClick = { onModeChange(mode) },
+                        modifier = Modifier.weight(1f),
+                        label = {
+                            Text(
+                                when (mode) {
+                                    BoosterMode.BATTERY_SAVER -> "Power save"
+                                    BoosterMode.BALANCED -> "Balanced"
+                                    BoosterMode.PERFORMANCE -> "Pro gamer"
+                                },
+                                fontSize = 9.sp,
+                                maxLines = 1
+                            )
+                        }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun QuickStatusCard(snapshot: com.promax.mode.system.DeviceSnapshot) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = Color(0xFF18243A)),
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 11.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            QuickStatusValue(
+                title = "BATTERY",
+                value = if (snapshot.batteryPercent >= 0) snapshot.batteryPercent.toString() + "%" else "—"
+            )
+            QuickStatusValue(title = "NETWORK", value = snapshot.network)
+            QuickStatusValue(title = "RAM USED", value = snapshot.usedRamMb.toString() + " MB")
+            QuickStatusValue(
+                title = "BAT TEMP",
+                value = snapshot.batteryTemperatureC?.let { String.format("%.1f°", it) } ?: "—"
+            )
+        }
+    }
+}
+
+@Composable
+private fun QuickStatusValue(title: String, value: String) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(horizontal = 2.dp)) {
+        Text(title, color = Color(0xFF8FA2BA), fontSize = 7.sp, fontWeight = FontWeight.Bold)
+        Text(value, color = Color(0xFF42DDE0), fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+    }
+}
+
+@Composable
 private fun ProfileCard(
     game: GameInfo,
     initialProfile: GameProfile,
     onChange: (GameProfile) -> Unit
 ) {
-    var profile by remember(game.packageName) { mutableStateOf(initialProfile) }
+    var profile by remember(game.packageName, initialProfile) { mutableStateOf(initialProfile) }
 
     Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF111E31)), shape = RoundedCornerShape(16.dp)) {
         Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -338,10 +421,9 @@ private fun ProfileCard(
             Slider(
                 value = profile.brightness,
                 onValueChange = { value ->
-                    val updated = profile.copy(brightness = value)
-                    profile = updated
-                    onChange(updated)
+                    profile = profile.copy(brightness = value)
                 },
+                onValueChangeFinished = { onChange(profile) },
                 valueRange = 0.25f..1f
             )
             Text(

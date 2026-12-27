@@ -48,6 +48,8 @@ class OverlayForegroundService : Service() {
     private val usedTools = linkedSetOf<String>()
     private var interval = 2000L
     private var lastSeen = System.currentTimeMillis()
+    private var lastEventQueryEnd = 0L
+    private var lastForegroundPackage = ""
     private var stopped = false
     private val updateTask = object : Runnable {
         override fun run() {
@@ -73,6 +75,10 @@ class OverlayForegroundService : Service() {
         }
         targetPackage = intent?.getStringExtra(EXTRA_PACKAGE)
             ?: getSharedPreferences("active_game_session", MODE_PRIVATE).getString("package", "").orEmpty()
+        val sessionStartedAt = getSharedPreferences("active_game_session", MODE_PRIVATE)
+            .getLong("started", System.currentTimeMillis())
+        lastEventQueryEnd = (sessionStartedAt - 1000L).coerceAtLeast(0L)
+        lastForegroundPackage = ""
         interval = (intent?.getLongExtra(EXTRA_INTERVAL, 2000L) ?: 2000L).coerceIn(1000L, 5000L)
         showOverlayRequested = intent?.getBooleanExtra(EXTRA_SHOW_OVERLAY, true) ?: true
         val endSessionIntent = Intent(this, OverlayForegroundService::class.java)
@@ -185,20 +191,37 @@ class OverlayForegroundService : Service() {
     }
     private fun checkGameExit() {
         if (targetPackage.isBlank() || !BoosterEngine.hasUsageAccess(this)) return
+
         val usage = getSystemService(USAGE_STATS_SERVICE) as UsageStatsManager
         val now = System.currentTimeMillis()
-        val events = usage.queryEvents(now - 5000L, now)
+        val queryStart = lastEventQueryEnd.coerceAtLeast(0L).coerceAtMost(now)
+        val events = usage.queryEvents(queryStart, now)
         val event = UsageEvents.Event()
+
         while (events.hasNextEvent()) {
             events.getNextEvent(event)
-            val foreground = if (Build.VERSION.SDK_INT >= 29)
+            val foreground = if (Build.VERSION.SDK_INT >= 29) {
                 event.eventType == UsageEvents.Event.ACTIVITY_RESUMED
-            else event.eventType == UsageEvents.Event.MOVE_TO_FOREGROUND
-            if (foreground && event.packageName == targetPackage) lastSeen = now
+            } else {
+                event.eventType == UsageEvents.Event.MOVE_TO_FOREGROUND
+            }
+            if (foreground) {
+                lastForegroundPackage = event.packageName.orEmpty()
+            }
         }
-        val started = getSharedPreferences("active_game_session", MODE_PRIVATE).getLong("started", now)
-        if (now - started > 15000L && now - lastSeen > 20000L) stopSession()
+
+        lastEventQueryEnd = now
+        if (lastForegroundPackage == targetPackage) {
+            lastSeen = now
+        }
+
+        val started = getSharedPreferences("active_game_session", MODE_PRIVATE)
+            .getLong("started", now)
+        if (now - started > 15000L && now - lastSeen > 20000L) {
+            stopSession()
+        }
     }
+
     private fun stopSession() {
         if (stopped) return
         stopped = true; handler.removeCallbacks(updateTask); BoosterEngine.restore(this)

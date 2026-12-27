@@ -24,3 +24,14 @@ Performance / Balanced / Saver adjust Game Space's own HUD sampling interval and
 Use JDK 17 and Android SDK 36, or run GitHub Actions. It builds app/build/outputs/apk/debug/app-debug.apk and uploads the game-space-debug artifact.
 
 Application ID remains com.promax.mode; visible app name is Game Space.
+
+
+## Architecture added in 1.1.0
+- Jetpack Compose screen state is collected from a Hilt-backed GameSpaceViewModel using StateFlow.
+- Room stores per-game profiles and game-session history; DataStore stores global overlay/default-mode/telemetry settings.
+- Hilt provides the Room database and DAO dependencies.
+- WorkManager runs a once-daily maintenance worker that prunes session records older than 60 days.
+- Play applies the saved profile, starts the session foreground service, records a Room session, then launches the selected game.
+- The notification includes an End session action. When Usage Access is allowed, the service watches foreground-app transitions and restores saved DND/brightness settings after the game leaves the foreground.
+- If the overlay permission is missing, session monitoring can still run without drawing a floating view. If Usage Access is missing, the ongoing notification remains the manual End session fallback.
+- The game hub uses a dark, three-mode dashboard arrangement inspired by common OEM Game Space layouts; it does not use realme branding or proprietary artwork.
