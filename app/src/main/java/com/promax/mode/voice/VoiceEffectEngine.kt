@@ -58,7 +58,7 @@ class VoiceEffectEngine(private val context: Context) {
             if (NoiseSuppressor.isAvailable()) ns = NoiseSuppressor.create(input.audioSessionId)
             if (AutomaticGainControl.isAvailable()) agc = AutomaticGainControl.create(input.audioSessionId)
             aec?.enabled = true; ns?.enabled = true; agc?.enabled = true
-            output.playbackRate((RATE * preset.speed).toInt())
+            output.playbackRate = (RATE * preset.speed).toInt()
             input.startRecording()
             output.play()
             val source = ShortArray(size / 2)
