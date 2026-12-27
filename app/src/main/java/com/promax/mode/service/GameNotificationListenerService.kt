@@ -9,6 +9,10 @@ class GameNotificationListenerService : NotificationListenerService() {
         val packageName = sbn.packageName ?: return
         if (packageName !in MESSAGE_PACKAGES) return
 
+        val preferences = getSharedPreferences(PREFS, MODE_PRIVATE)
+        val session = getSharedPreferences("active_game_session", MODE_PRIVATE)
+        if (!preferences.getBoolean(KEY_ENABLED, false) || !session.getBoolean("saved", false)) return
+
         val extras = sbn.notification.extras ?: return
         val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
         val body = (
@@ -42,7 +46,21 @@ class GameNotificationListenerService : NotificationListenerService() {
         const val KEY_TIME = "time"
         const val KEY_PACKAGE = "package"
         const val KEY_REMOVED_TIME = "removed_time"
+        const val KEY_ENABLED = "bullet_notifications_enabled"
         const val MAX_CHARS = 180
+
+        fun setBulletEnabled(context: android.content.Context, enabled: Boolean) {
+            val editor = context.getSharedPreferences(PREFS, android.content.Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_ENABLED, enabled)
+            if (!enabled) {
+                editor.remove(KEY_TITLE)
+                    .remove(KEY_BODY)
+                    .remove(KEY_TIME)
+                    .remove(KEY_PACKAGE)
+            }
+            editor.apply()
+        }
 
         private val MESSAGE_PACKAGES = setOf(
             "com.whatsapp",

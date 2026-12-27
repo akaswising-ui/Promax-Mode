@@ -337,6 +337,7 @@ class OverlayForegroundService : Service() {
             },
             "BULLET MSG" to {
                 bulletEnabled = !bulletEnabled
+                GameNotificationListenerService.setBulletEnabled(this, bulletEnabled)
                 usedTools.add("BULLET_NOTIFICATIONS")
                 if (bulletEnabled && !BoosterEngine.hasNotificationListenerAccess(this)) {
                     openNotificationAccessSettings()
@@ -630,6 +631,8 @@ class OverlayForegroundService : Service() {
         handler.removeCallbacks(updateTask)
         BoosterEngine.restore(this)
         SessionTracker.finish(this, usedTools.joinToString(","))
+        bulletEnabled = false
+        GameNotificationListenerService.setBulletEnabled(this, false)
         removeFilterOverlay()
         runCatching { lockView?.let { windowManager.removeView(it) } }
         runCatching { sidebar?.let { windowManager.removeView(it) } }
@@ -648,6 +651,8 @@ class OverlayForegroundService : Service() {
             BoosterEngine.restore(this)
             SessionTracker.finish(this, usedTools.joinToString(","))
         }
+        bulletEnabled = false
+        GameNotificationListenerService.setBulletEnabled(this, false)
         removeFilterOverlay()
         runCatching { lockView?.let { windowManager.removeView(it) } }
         runCatching { sidebar?.let { windowManager.removeView(it) } }
