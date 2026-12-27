@@ -14,8 +14,8 @@ import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
-import android.media.MediaController
-import android.media.MediaSessionManager
+import android.media.session.MediaController
+import android.media.session.MediaSessionManager
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -428,7 +428,7 @@ class OverlayForegroundService : Service() {
         val battery = if (value.batteryPercent >= 0) value.batteryPercent.toString() + "%" else "—"
         metricsView?.text =
             "RAM  " + value.usedRamMb + "/" + value.totalRamMb + " MB" +
-                "\nBAT  " + temp + "  •  " + battery + if (value.charging) " ⚡" else "" +
+                "\nBAT  " + temp + "  •  " + battery + (if (value.charging) " ⚡" else "") +
                 "\nNET  " + value.network + "  •  GAME FPS  N/A"
     }
 
