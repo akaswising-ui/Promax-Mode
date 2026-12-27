@@ -1,4 +1,5 @@
 package com.promax.mode.service
+
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -6,26 +7,37 @@ import android.app.PendingIntent
 import android.app.Service
 import android.app.usage.UsageEvents
 import android.app.usage.UsageStatsManager
+import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.media.MediaController
+import android.media.MediaSessionManager
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import android.provider.Settings
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
+import com.promax.mode.model.BoosterMode
 import com.promax.mode.system.BoosterEngine
 import com.promax.mode.system.TelemetryReader
 import com.promax.mode.data.SessionTracker
+import java.util.concurrent.Executors
 
 class OverlayForegroundService : Service() {
     companion object {
@@ -33,215 +45,615 @@ class OverlayForegroundService : Service() {
         const val EXTRA_INTERVAL = "hud_interval"
         const val EXTRA_SESSION_ID = "session_id"
         const val EXTRA_SHOW_OVERLAY = "show_overlay"
+        const val EXTRA_MODE = "game_mode"
         const val ACTION_END_SESSION = "com.promax.mode.action.END_SESSION"
         private const val CHANNEL_ID = "game_space_hud"
         private const val NOTIFICATION_ID = 7301
     }
+
     private val handler = Handler(Looper.getMainLooper())
-    private lateinit var wm: WindowManager
-    private var handle: TextView? = null
-    private var panel: LinearLayout? = null
-    private var metrics: TextView? = null
+    private val worker = Executors.newSingleThreadExecutor()
+    private lateinit var windowManager: WindowManager
+    private var handleView: TextView? = null
+    private var sidebar: View? = null
+    private var metricsView: TextView? = null
+    private var bulletView: TextView? = null
+    private var modeView: TextView? = null
     private var lockView: View? = null
+    private var filterView: View? = null
     private var targetPackage = ""
+    private var sessionMode = BoosterMode.BALANCED
     private var showOverlayRequested = true
-    private val usedTools = linkedSetOf<String>()
+    private var bulletEnabled = false
+    private var filterMode = 0
     private var interval = 2000L
     private var lastSeen = System.currentTimeMillis()
     private var lastEventQueryEnd = 0L
     private var lastForegroundPackage = ""
+    private var workerBusy = false
     private var stopped = false
+    private val usedTools = linkedSetOf<String>()
+
     private val updateTask = object : Runnable {
         override fun run() {
-            if (stopped) return
-            updateMetrics()
-            checkGameExit()
-            handler.postDelayed(this, interval)
+            if (stopped || workerBusy) return
+            workerBusy = true
+            worker.execute {
+                val snapshot = runCatching { TelemetryReader.read(this@OverlayForegroundService) }.getOrNull()
+                val shouldStop = runCatching { shouldEndSession() }.getOrDefault(false)
+                val bullet = readLatestBullet()
+                handler.post {
+                    workerBusy = false
+                    if (stopped) return@post
+                    if (snapshot != null) renderMetrics(snapshot)
+                    renderBullet(bullet)
+                    if (shouldStop) {
+                        stopSession()
+                    } else {
+                        handler.postDelayed(this, interval)
+                    }
+                }
+            }
         }
     }
+
     override fun onCreate() {
         super.onCreate()
-        wm = getSystemService(WINDOW_SERVICE) as WindowManager
+        windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         if (Build.VERSION.SDK_INT >= 26) {
-            val channel = NotificationChannel(CHANNEL_ID, "Game HUD", NotificationManager.IMPORTANCE_LOW)
-            channel.description = "Visible while a Game Space session is active."
+            val channel = NotificationChannel(CHANNEL_ID, "Game Assistant", NotificationManager.IMPORTANCE_LOW)
+            channel.description = "Active game session and sidebar controls."
             getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
         }
     }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_END_SESSION) {
             stopSession()
             return START_NOT_STICKY
         }
+
         targetPackage = intent?.getStringExtra(EXTRA_PACKAGE)
             ?: getSharedPreferences("active_game_session", MODE_PRIVATE).getString("package", "").orEmpty()
-        val sessionStartedAt = getSharedPreferences("active_game_session", MODE_PRIVATE)
+
+        val startedAt = getSharedPreferences("active_game_session", MODE_PRIVATE)
             .getLong("started", System.currentTimeMillis())
-        lastEventQueryEnd = (sessionStartedAt - 1000L).coerceAtLeast(0L)
+        lastEventQueryEnd = (startedAt - 1000L).coerceAtLeast(0L)
         lastForegroundPackage = ""
         interval = (intent?.getLongExtra(EXTRA_INTERVAL, 2000L) ?: 2000L).coerceIn(1000L, 5000L)
         showOverlayRequested = intent?.getBooleanExtra(EXTRA_SHOW_OVERLAY, true) ?: true
-        val endSessionIntent = Intent(this, OverlayForegroundService::class.java)
-            .setAction(ACTION_END_SESSION)
-        val endSessionPendingIntent = PendingIntent.getService(
+        sessionMode = runCatching {
+            BoosterMode.valueOf(intent?.getStringExtra(EXTRA_MODE) ?: "BALANCED")
+        }.getOrDefault(BoosterMode.BALANCED)
+        stopped = false
+
+        val endIntent = Intent(this, OverlayForegroundService::class.java).setAction(ACTION_END_SESSION)
+        val endPending = PendingIntent.getService(
             this,
             NOTIFICATION_ID,
-            endSessionIntent,
+            endIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        val notice = Notification.Builder(this, CHANNEL_ID)
-            .setContentTitle("Game Space session active")
-            .setContentText("Tap End session to restore your normal settings.")
+        val notification = Notification.Builder(this, CHANNEL_ID)
+            .setContentTitle("Game Assistant session active")
+            .setContentText("Open the sidebar or tap End session to restore normal settings.")
             .setSmallIcon(android.R.drawable.ic_menu_view)
             .setOngoing(true)
-            .setContentIntent(endSessionPendingIntent)
-            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "End session", endSessionPendingIntent)
+            .setContentIntent(endPending)
+            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "End session", endPending)
             .build()
-        if (Build.VERSION.SDK_INT >= 34) startForeground(NOTIFICATION_ID, notice, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
-        else startForeground(NOTIFICATION_ID, notice)
-        if (showOverlayRequested && Settings.canDrawOverlays(this)) {
-            showOverlay()
+
+        if (Build.VERSION.SDK_INT >= 34) {
+            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+        } else {
+            startForeground(NOTIFICATION_ID, notification)
         }
+
+        if (showOverlayRequested && Settings.canDrawOverlays(this)) {
+            showEdgeGrip()
+        } else if (showOverlayRequested) {
+            Toast.makeText(this, "Allow Display over other apps to use the in-game sidebar.", Toast.LENGTH_LONG).show()
+        }
+
         handler.removeCallbacks(updateTask)
         handler.post(updateTask)
         return START_NOT_STICKY
     }
-    private fun bg(color: Int, radius: Float) = GradientDrawable().apply {
-        setColor(color); cornerRadius = radius
+
+    private fun dp(value: Int): Int =
+        (value * resources.displayMetrics.density + 0.5f).toInt()
+
+    private fun rounded(color: Int, radiusDp: Int = 16) = GradientDrawable().apply {
+        setColor(color)
+        cornerRadius = dp(radiusDp).toFloat()
     }
-    private fun makeText(value: String, size: Float, color: Int, bold: Boolean = false) = TextView(this).apply {
-        text = value; textSize = size; setTextColor(color); setPadding(16, 10, 16, 10)
+
+    private fun text(
+        value: String,
+        size: Float,
+        color: Int = Color.WHITE,
+        bold: Boolean = false
+    ) = TextView(this).apply {
+        text = value
+        textSize = size
+        setTextColor(color)
+        setPadding(dp(10), dp(8), dp(10), dp(8))
         if (bold) setTypeface(typeface, Typeface.BOLD)
     }
-    private fun showOverlay() {
-        if (handle != null) return
-        val mini = makeText("GS", 14f, Color.WHITE, true).apply {
-            gravity = Gravity.CENTER; background = bg(Color.rgb(0, 190, 195), 50f)
-            setOnClickListener { panel?.let { it.visibility = if (it.visibility == View.VISIBLE) View.GONE else View.VISIBLE } }
-        }
-        val miniParams = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-            PixelFormat.TRANSLUCENT
-        ).apply { gravity = Gravity.TOP or Gravity.END; x = 10; y = 220 }
-        try { wm.addView(mini, miniParams); handle = mini }
-        catch (_: Exception) { stopSession(); return }
 
-        val box = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL; setPadding(10, 8, 10, 8)
-            background = bg(Color.rgb(13, 25, 43), 22f); visibility = View.GONE
-        }
-        box.addView(makeText("GAME SPACE  •  LIVE HUD", 11f, Color.rgb(70, 231, 232), true))
-        metrics = makeText("Reading telemetry…", 11f, Color.WHITE)
-        box.addView(metrics)
-        val row1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        row1.addView(action("DND") { usedTools.add("DND"); BoosterEngine.toggleDnd(this) })
-        row1.addView(action("LOCK") { usedTools.add("TOUCH_LOCK"); toggleTouchLock() })
-        box.addView(row1)
-        val row2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        row2.addView(action("SHOT") { usedTools.add("SCREENSHOT"); openCapture("screenshot") })
-        row2.addView(action("REC") { usedTools.add("SCREEN_RECORDING"); openCapture("record") })
-        row2.addView(action("END") { stopSession() })
-        box.addView(row2)
-        val boxParams = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-            PixelFormat.TRANSLUCENT
-        ).apply { gravity = Gravity.TOP or Gravity.END; x = 10; y = 275 }
-        runCatching { wm.addView(box, boxParams) }.onSuccess { panel = box }
-    }
-    private fun action(label: String, callback: () -> Unit) = makeText(label, 11f, Color.WHITE, true).apply {
-        gravity = Gravity.CENTER; background = bg(Color.rgb(38, 59, 82), 14f)
-        setOnClickListener { callback() }
-        val p = LinearLayout.LayoutParams(0, WindowManager.LayoutParams.WRAP_CONTENT, 1f)
-        p.setMargins(4, 4, 4, 4); layoutParams = p
-    }
-    private fun updateMetrics() {
-        val value = TelemetryReader.read(this)
-        val temp = value.batteryTemperatureC?.let { String.format("%.1f°C", it) } ?: "—"
-        val battery = if (value.batteryPercent >= 0) value.batteryPercent.toString() + "%" else "—"
-        metrics?.text = "RAM  " + value.usedRamMb + "/" + value.totalRamMb + " MB" +
-            "\nBAT  " + temp + " • " + battery + "\nNET  " + value.network + " • FPS  N/A"
-    }
-    private fun openCapture(mode: String) {
-        val capture = Intent(this, ScreenCaptureActivity::class.java)
-            .putExtra("capture_mode", mode).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        runCatching { startActivity(capture) }
-            .onFailure { Toast.makeText(this, "Could not open capture permission.", Toast.LENGTH_SHORT).show() }
-    }
-    private fun toggleTouchLock() {
-        if (lockView != null) {
-            runCatching { wm.removeView(lockView) }; lockView = null; return
-        }
-        val unlock = TextView(this).apply {
-            text = "TOUCH LOCKED\nTap here to unlock"; textSize = 20f
-            setTextColor(Color.WHITE); gravity = Gravity.CENTER; setTypeface(typeface, Typeface.BOLD)
-            background = bg(0xCC07101D.toInt(), 0f)
-            setOnClickListener { runCatching { wm.removeView(this) }; lockView = null }
+    private fun showEdgeGrip() {
+        if (handleView != null) return
+        val grip = text("‹", 25f, Color.WHITE, true).apply {
+            gravity = Gravity.CENTER
+            background = rounded(Color.rgb(14, 180, 185), 18)
+            alpha = 0.92f
+            var downX = 0f
+            setOnTouchListener { _, event ->
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        downX = event.rawX
+                        true
+                    }
+                    MotionEvent.ACTION_UP -> {
+                        if (event.rawX - downX > dp(12)) openSidebar() else toggleSidebar()
+                        true
+                    }
+                    MotionEvent.ACTION_CANCEL -> true
+                    else -> true
+                }
+            }
         }
         val params = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT,
+            dp(23),
+            dp(106),
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN, PixelFormat.TRANSLUCENT
-        )
-        runCatching { wm.addView(unlock, params); lockView = unlock }
-            .onFailure { Toast.makeText(this, "Touch lock could not be enabled.", Toast.LENGTH_SHORT).show() }
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.LEFT
+            x = 0
+            y = dp(105)
+        }
+        try {
+            windowManager.addView(grip, params)
+            handleView = grip
+        } catch (_: SecurityException) {
+            Toast.makeText(this, "Overlay permission is needed for Game Assistant.", Toast.LENGTH_LONG).show()
+        } catch (_: Exception) {
+            Toast.makeText(this, "Game Assistant grip could not be displayed.", Toast.LENGTH_SHORT).show()
+        }
     }
-    private fun checkGameExit() {
-        if (targetPackage.isBlank() || !BoosterEngine.hasUsageAccess(this)) return
 
+    private fun toggleSidebar() {
+        if (sidebar?.visibility == View.VISIBLE) sidebar?.visibility = View.GONE else openSidebar()
+    }
+
+    private fun openSidebar() {
+        if (sidebar != null) {
+            sidebar?.visibility = View.VISIBLE
+            return
+        }
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            background = rounded(0xF20B1728.toInt(), 22)
+        }
+
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val heading = text("GAME ASSISTANT", 12f, Color.rgb(69, 231, 232), true)
+        heading.layoutParams = LinearLayout.LayoutParams(0, WindowManager.LayoutParams.WRAP_CONTENT, 1f)
+        header.addView(heading)
+        header.addView(text("×", 23f, Color.WHITE, true).apply {
+            gravity = Gravity.CENTER
+            setOnClickListener { sidebar?.visibility = View.GONE }
+        })
+        root.addView(header)
+
+        metricsView = text("Reading system status…", 11f, Color.WHITE)
+        metricsView?.background = rounded(0xFF18283D.toInt(), 12)
+        root.addView(metricsView)
+
+        modeView = text("PERFORMANCE  •  " + modeTitle(), 10f, Color.rgb(69, 231, 232), true)
+        modeView?.setOnClickListener { cycleMode() }
+        modeView?.background = rounded(0xFF1B3149.toInt(), 12)
+        root.addView(modeView)
+
+        root.addView(text("BRIGHTNESS", 9f, 0xFF9FB4CC.toInt(), true))
+        val seek = SeekBar(this).apply {
+            max = 255
+            progress = runCatching {
+                Settings.System.getInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS, 190)
+            }.getOrDefault(190)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(bar: SeekBar?, value: Int, fromUser: Boolean) {
+                    if (!fromUser) return
+                    if (!Settings.System.canWrite(this@OverlayForegroundService)) {
+                        BoosterEngine.requestWriteSettings(this@OverlayForegroundService)
+                    } else {
+                        BoosterEngine.setBrightness(this@OverlayForegroundService, value / 255f)
+                        usedTools.add("BRIGHTNESS")
+                    }
+                }
+                override fun onStartTrackingTouch(bar: SeekBar?) = Unit
+                override fun onStopTrackingTouch(bar: SeekBar?) = Unit
+            })
+        }
+        root.addView(seek)
+
+        addTileRow(root, listOf(
+            "DND / FOCUS" to {
+                usedTools.add("DND")
+                if (!BoosterEngine.toggleDnd(this)) showToast("Grant Notification Policy access to control DND.")
+            },
+            "SCREENSHOT" to {
+                usedTools.add("SCREENSHOT")
+                openCapture("screenshot")
+            },
+            "RECORD" to {
+                usedTools.add("SCREEN_RECORDING")
+                openCapture("record")
+            }
+        ))
+        addTileRow(root, listOf(
+            "TOUCH LOCK" to {
+                usedTools.add("TOUCH_LOCK")
+                toggleTouchLock()
+            },
+            "ROTATION" to {
+                usedTools.add("ROTATION")
+                if (!BoosterEngine.toggleAutoRotate(this)) {
+                    showToast("Allow Modify system settings to control auto-rotation.")
+                }
+            },
+            "GAME FILTER" to {
+                usedTools.add("GAME_FILTER")
+                cycleFilter()
+            }
+        ))
+        addTileRow(root, listOf(
+            "HAPTIC TEST" to {
+                usedTools.add("HAPTIC")
+                vibrateTest()
+            },
+            "MUSIC ◀" to {
+                usedTools.add("MUSIC_PREVIOUS")
+                dispatchMediaAction(MediaAction.PREVIOUS)
+            },
+            "MUSIC ▶" to {
+                usedTools.add("MUSIC_PLAY_PAUSE")
+                dispatchMediaAction(MediaAction.PLAY_PAUSE)
+            }
+        ))
+        addTileRow(root, listOf(
+            "MUSIC ▶▶" to {
+                usedTools.add("MUSIC_NEXT")
+                dispatchMediaAction(MediaAction.NEXT)
+            },
+            "BULLET MSG" to {
+                bulletEnabled = !bulletEnabled
+                usedTools.add("BULLET_NOTIFICATIONS")
+                if (bulletEnabled && !BoosterEngine.hasNotificationListenerAccess(this)) {
+                    openNotificationAccessSettings()
+                }
+                renderBullet(readLatestBullet())
+            },
+            "END SESSION" to { stopSession() }
+        ))
+
+        bulletView = text("Bullet notifications are off.", 10f, 0xFFADC0D5.toInt())
+        bulletView?.background = rounded(0xFF17263A.toInt(), 10)
+        root.addView(bulletView)
+
+        root.addView(
+            text(
+                "OEM-only: CPU/GPU overclock, bypass charging, HyperRendering, app voice injection and hardware game highlights are not exposed by standard Android APIs on this device.",
+                9f,
+                0xFFFFC777.toInt()
+            )
+        )
+
+        val scroll = ScrollView(this).apply { addView(root) }
+        val maxHeight = (resources.displayMetrics.heightPixels - dp(30)).coerceAtLeast(dp(250))
+        val params = WindowManager.LayoutParams(
+            dp(310),
+            maxHeight,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.LEFT
+            x = dp(18)
+            y = dp(20)
+        }
+
+        try {
+            windowManager.addView(scroll, params)
+            sidebar = scroll
+        } catch (_: SecurityException) {
+            showToast("Display over other apps permission is required.")
+        } catch (_: Exception) {
+            showToast("The Game Assistant sidebar could not be opened.")
+        }
+    }
+
+    private fun addTileRow(parent: LinearLayout, tiles: List<Pair<String, () -> Unit>>) {
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        tiles.forEach { item ->
+            val tile = text(item.first, 9f, Color.WHITE, true).apply {
+                gravity = Gravity.CENTER
+                background = rounded(0xFF243A54.toInt(), 12)
+                setOnClickListener { item.second.invoke() }
+                val layout = LinearLayout.LayoutParams(0, dp(52), 1f)
+                layout.setMargins(dp(3), dp(3), dp(3), dp(3))
+                layoutParams = layout
+            }
+            row.addView(tile)
+        }
+        parent.addView(row)
+    }
+
+    private fun modeTitle(): String = when (sessionMode) {
+        BoosterMode.PERFORMANCE -> "PRO GAMER"
+        BoosterMode.BALANCED -> "BALANCED"
+        BoosterMode.BATTERY_SAVER -> "POWER SAVING"
+    }
+
+    private fun cycleMode() {
+        sessionMode = when (sessionMode) {
+            BoosterMode.PERFORMANCE -> BoosterMode.BALANCED
+            BoosterMode.BALANCED -> BoosterMode.BATTERY_SAVER
+            BoosterMode.BATTERY_SAVER -> BoosterMode.PERFORMANCE
+        }
+        interval = when (sessionMode) {
+            BoosterMode.PERFORMANCE -> 1000L
+            BoosterMode.BALANCED -> 2000L
+            BoosterMode.BATTERY_SAVER -> 5000L
+        }
+        modeView?.text = "PERFORMANCE  •  " + modeTitle()
+        handler.removeCallbacks(updateTask)
+        handler.post(updateTask)
+        showToast(modeTitle() + " • HUD sampling profile")
+    }
+
+    private fun renderMetrics(value: com.promax.mode.system.DeviceSnapshot) {
+        val temp = value.batteryTemperatureC?.let { String.format("%.1f°C", it) } ?: "—"
+        val battery = if (value.batteryPercent >= 0) value.batteryPercent.toString() + "%" else "—"
+        metricsView?.text =
+            "RAM  " + value.usedRamMb + "/" + value.totalRamMb + " MB" +
+                "\nBAT  " + temp + "  •  " + battery + if (value.charging) " ⚡" else "" +
+                "\nNET  " + value.network + "  •  GAME FPS  N/A"
+    }
+
+    private data class BulletMessage(val title: String, val body: String)
+
+    private fun readLatestBullet(): BulletMessage? {
+        if (!bulletEnabled || !BoosterEngine.hasNotificationListenerAccess(this)) return null
+        val preferences = getSharedPreferences(GameNotificationListenerService.PREFS, MODE_PRIVATE)
+        val time = preferences.getLong(GameNotificationListenerService.KEY_TIME, 0L)
+        if (time <= 0L || System.currentTimeMillis() - time > 20000L) return null
+        return BulletMessage(
+            preferences.getString(GameNotificationListenerService.KEY_TITLE, "").orEmpty(),
+            preferences.getString(GameNotificationListenerService.KEY_BODY, "").orEmpty()
+        )
+    }
+
+    private fun renderBullet(message: BulletMessage?) {
+        bulletView?.text = when {
+            !bulletEnabled -> "Bullet notifications are off."
+            !BoosterEngine.hasNotificationListenerAccess(this) -> "Enable Notification Access to show message previews."
+            message == null -> "No recent messages."
+            else -> (message.title + "\n" + message.body).trim().take(220)
+        }
+    }
+
+    private fun openNotificationAccessSettings() {
+        runCatching {
+            startActivity(
+                Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+        }.onFailure { showToast("Open Android Settings > Notification access.") }
+    }
+
+    private fun dispatchMediaAction(action: MediaAction) {
+        if (!BoosterEngine.hasNotificationListenerAccess(this)) {
+            showToast("Enable Notification Access for media controls.")
+            openNotificationAccessSettings()
+            return
+        }
+        val sessions = runCatching {
+            val manager = getSystemService(MEDIA_SESSION_SERVICE) as MediaSessionManager
+            manager.getActiveSessions(ComponentName(this, GameNotificationListenerService::class.java))
+        }.getOrDefault(emptyList<MediaController>())
+        val controller = sessions.firstOrNull()
+        if (controller == null) {
+            showToast("No active media session was found.")
+            return
+        }
+        runCatching {
+            when (action) {
+                MediaAction.PREVIOUS -> controller.transportControls.skipToPrevious()
+                MediaAction.PLAY_PAUSE -> {
+                    val playing = controller.playbackState?.state ==
+                        android.media.session.PlaybackState.STATE_PLAYING
+                    if (playing) controller.transportControls.pause() else controller.transportControls.play()
+                }
+                MediaAction.NEXT -> controller.transportControls.skipToNext()
+            }
+        }.onFailure { showToast("The current media app does not expose this control.") }
+    }
+
+    private enum class MediaAction { PREVIOUS, PLAY_PAUSE, NEXT }
+
+    private fun cycleFilter() {
+        filterMode = (filterMode + 1) % 4
+        removeFilterOverlay()
+        if (filterMode == 0) {
+            showToast("Game filter: Off")
+            return
+        }
+        val color = when (filterMode) {
+            1 -> 0x1800CFFF
+            2 -> 0x18FFB347
+            else -> 0x24000000
+        }.toInt()
+        val tint = View(this).apply { setBackgroundColor(color) }
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT
+        )
+        try {
+            windowManager.addView(tint, params)
+            filterView = tint
+            showToast(
+                when (filterMode) {
+                    1 -> "Game filter: Cool"
+                    2 -> "Game filter: Warm"
+                    else -> "Game filter: Night dim"
+                }
+            )
+        } catch (_: Exception) {
+            filterMode = 0
+            showToast("Game filter overlay is unavailable on this screen.")
+        }
+    }
+
+    private fun removeFilterOverlay() {
+        runCatching { filterView?.let { windowManager.removeView(it) } }
+        filterView = null
+    }
+
+    private fun vibrateTest() {
+        runCatching {
+            val vibrator = if (Build.VERSION.SDK_INT >= 31) {
+                getSystemService(VibratorManager::class.java).defaultVibrator
+            } else {
+                @Suppress("DEPRECATION")
+                getSystemService(VIBRATOR_SERVICE) as Vibrator
+            }
+            if (vibrator.hasVibrator()) {
+                if (Build.VERSION.SDK_INT >= 26) {
+                    vibrator.vibrate(
+                        VibrationEffect.createOneShot(45L, VibrationEffect.DEFAULT_AMPLITUDE)
+                    )
+                } else {
+                    @Suppress("DEPRECATION")
+                    vibrator.vibrate(45L)
+                }
+            }
+        }
+    }
+
+    private fun toggleTouchLock() {
+        if (lockView != null) {
+            runCatching { windowManager.removeView(lockView) }
+            lockView = null
+            return
+        }
+        val unlock = TextView(this).apply {
+            text = "TOUCH LOCKED\nTap here to unlock"
+            textSize = 20f
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            setTypeface(typeface, Typeface.BOLD)
+            background = rounded(0xCC07101D.toInt(), 0)
+            setOnClickListener {
+                runCatching { windowManager.removeView(this) }
+                lockView = null
+            }
+        }
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT
+        )
+        runCatching {
+            windowManager.addView(unlock, params)
+            lockView = unlock
+        }.onFailure { showToast("Touch lock could not be enabled.") }
+    }
+
+    private fun openCapture(mode: String) {
+        val capture = Intent(this, ScreenCaptureActivity::class.java)
+            .putExtra("capture_mode", mode)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching { startActivity(capture) }
+            .onFailure { showToast("Could not open Android screen-capture consent.") }
+    }
+
+    private fun showToast(message: String) {
+        Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+    }
+
+    private fun shouldEndSession(): Boolean {
+        if (targetPackage.isBlank() || !BoosterEngine.hasUsageAccess(this)) return false
         val usage = getSystemService(USAGE_STATS_SERVICE) as UsageStatsManager
         val now = System.currentTimeMillis()
-        val queryStart = lastEventQueryEnd.coerceAtLeast(0L).coerceAtMost(now)
-        val events = usage.queryEvents(queryStart, now)
+        val start = lastEventQueryEnd.coerceAtLeast(0L).coerceAtMost(now)
+        val events = usage.queryEvents(start, now)
         val event = UsageEvents.Event()
-
         while (events.hasNextEvent()) {
             events.getNextEvent(event)
             val foreground = if (Build.VERSION.SDK_INT >= 29) {
                 event.eventType == UsageEvents.Event.ACTIVITY_RESUMED
             } else {
+                @Suppress("DEPRECATION")
                 event.eventType == UsageEvents.Event.MOVE_TO_FOREGROUND
             }
-            if (foreground) {
-                lastForegroundPackage = event.packageName.orEmpty()
-            }
+            if (foreground) lastForegroundPackage = event.packageName.orEmpty()
         }
-
         lastEventQueryEnd = now
-        if (lastForegroundPackage == targetPackage) {
-            lastSeen = now
-        }
-
+        if (lastForegroundPackage == targetPackage) lastSeen = now
         val started = getSharedPreferences("active_game_session", MODE_PRIVATE)
             .getLong("started", now)
-        if (now - started > 15000L && now - lastSeen > 20000L) {
-            stopSession()
-        }
+        return now - started > 15000L && now - lastSeen > 20000L
     }
 
     private fun stopSession() {
         if (stopped) return
-        stopped = true; handler.removeCallbacks(updateTask); BoosterEngine.restore(this)
+        stopped = true
+        handler.removeCallbacks(updateTask)
+        BoosterEngine.restore(this)
         SessionTracker.finish(this, usedTools.joinToString(","))
-        runCatching { lockView?.let { wm.removeView(it) } }
-        runCatching { panel?.let { wm.removeView(it) } }
-        runCatching { handle?.let { wm.removeView(it) } }
-        lockView = null; panel = null; handle = null
-        stopForeground(STOP_FOREGROUND_REMOVE); stopSelf()
+        removeFilterOverlay()
+        runCatching { lockView?.let { windowManager.removeView(it) } }
+        runCatching { sidebar?.let { windowManager.removeView(it) } }
+        runCatching { handleView?.let { windowManager.removeView(it) } }
+        lockView = null
+        sidebar = null
+        handleView = null
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
     }
+
     override fun onDestroy() {
         handler.removeCallbacks(updateTask)
+        worker.shutdownNow()
         if (!stopped) {
             BoosterEngine.restore(this)
             SessionTracker.finish(this, usedTools.joinToString(","))
         }
-        runCatching { lockView?.let { wm.removeView(it) } }
-        runCatching { panel?.let { wm.removeView(it) } }
-        runCatching { handle?.let { wm.removeView(it) } }
+        removeFilterOverlay()
+        runCatching { lockView?.let { windowManager.removeView(it) } }
+        runCatching { sidebar?.let { windowManager.removeView(it) } }
+        runCatching { handleView?.let { windowManager.removeView(it) } }
         super.onDestroy()
     }
+
     override fun onBind(intent: Intent?): IBinder? = null
 }
