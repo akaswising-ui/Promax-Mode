@@ -50,6 +50,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.promax.mode.data.GameSessionEntity
 import com.promax.mode.data.GlobalGameSettings
@@ -67,7 +70,7 @@ import com.promax.mode.voice.VoiceEffectEngine
 import com.promax.mode.voice.VoicePreset
 
 private enum class HomeTab(val title: String, val glyph: String) {
-    GAMES("Games", "▦"), PROFILES("Profiles", "◈"), VITALS("Vitals", "⌁"), VOICE("Voice", "♫")
+    GAMES("Games", "▦"), PROFILES("Profiles", "◈"), VITALS("Vitals", "⌁"), VOICE("Voice", "♫"), ACCESS("Access", "⚙")
 }
 
 @Composable
@@ -84,6 +87,8 @@ fun GameSpaceScreen(activity: ComponentActivity) {
     var latency by remember { mutableStateOf<Long?>(null) }
     var selectedPreset by remember { mutableStateOf(VoicePreset.NATURAL) }
     var voiceRunning by remember { mutableStateOf(false) }
+    var permissionRefresh by remember { mutableStateOf(0) }
+    val lifecycleOwner = LocalLifecycleOwner.current
     val voiceEngine = remember { VoiceEffectEngine(context) }
     val micPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) runCatching { voiceEngine.start(selectedPreset); voiceRunning = true }
@@ -92,6 +97,16 @@ fun GameSpaceScreen(activity: ComponentActivity) {
     }
     val notificationsPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
     DisposableEffect(Unit) { onDispose { voiceEngine.stop() } }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                permissionRefresh += 1
+                snapshot = TelemetryReader.read(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     fun refresh() {
         snapshot = TelemetryReader.read(context)
@@ -163,7 +178,6 @@ fun GameSpaceScreen(activity: ComponentActivity) {
                     SectionHeading("Game profiles", "Saved per app")
                     Spacer(Modifier.height(8.dp))
                     LazyColumn(verticalArrangement = Arrangement.spacedBy(9.dp), modifier = Modifier.weight(1f)) {
-                        item { PermissionPanel(context, notificationsPermission) }
                         item {
                             GlobalSettingsCard(
                                 settings = settings,
@@ -190,6 +204,35 @@ fun GameSpaceScreen(activity: ComponentActivity) {
                     InfoCard("FPS and temperature limits", "Android does not expose another app's live FPS or CPU/GPU temperature to an ordinary app. This panel reports RAM, battery temperature and network state; external-game FPS is unavailable.")
                     Spacer(Modifier.weight(1f))
                 }
+                HomeTab.ACCESS -> {
+                    SectionHeading("Permissions & safety", "Android access control")
+                    Spacer(Modifier.height(8.dp))
+                    LazyColumn(
+                        verticalArrangement = Arrangement.spacedBy(9.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        item {
+                            PermissionPanel(
+                                context,
+                                notificationsPermission,
+                                micPermission,
+                                permissionRefresh
+                            )
+                        }
+                        item {
+                            InfoCard(
+                                "Safe permission behaviour",
+                                "If a permission is denied, the game still launches where possible. The affected control stays unavailable and this page explains how to enable it. Game Space never clicks Android permission dialogs or silently grants access."
+                            )
+                        }
+                        item {
+                            InfoCard(
+                                "Features limited by Vivo / Android",
+                                "Third-party game FPS, CPU/GPU clock control, bypass charging, OEM touch-gesture suppression, model-specific HyperRendering, and injecting a changed microphone stream into another game's voice chat are not exposed to ordinary Android apps. These are shown as unsupported, not fake switches."
+                            )
+                        }
+                    }
+                }
                 HomeTab.VOICE -> {
                     SectionHeading("Voice studio", "Mic effects preview")
                     Spacer(Modifier.height(8.dp))
@@ -212,36 +255,132 @@ fun GameSpaceScreen(activity: ComponentActivity) {
 }
 
 @Composable
-private fun PermissionPanel(context: Context, notificationsPermission: androidx.activity.result.ActivityResultLauncher<String>) {
+private fun PermissionPanel(
+    context: Context,
+    notificationsPermission: androidx.activity.result.ActivityResultLauncher<String>,
+    microphonePermission: androidx.activity.result.ActivityResultLauncher<String>,
+    refreshKey: Int
+) {
     val overlay = Settings.canDrawOverlays(context)
-    val dnd = context.getSystemService(NotificationManager::class.java).isNotificationPolicyAccessGranted
+    val notificationManager = context.getSystemService(NotificationManager::class.java)
+    val dnd = runCatching { notificationManager.isNotificationPolicyAccessGranted }.getOrDefault(false)
     val usage = BoosterEngine.hasUsageAccess(context)
     val brightness = Settings.System.canWrite(context)
     val notifications = Build.VERSION.SDK_INT < 33 ||
-        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
-    Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF111E31)), shape = RoundedCornerShape(17.dp), modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text("Device access", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                Text("Grant once", color = Color(0xFF2BDDE0), fontSize = 10.sp)
+        ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.POST_NOTIFICATIONS
+        ) == PackageManager.PERMISSION_GRANTED
+    val notificationListener = BoosterEngine.hasNotificationListenerAccess(context)
+    val microphone = ContextCompat.checkSelfPermission(
+        context,
+        Manifest.permission.RECORD_AUDIO
+    ) == PackageManager.PERMISSION_GRANTED
+
+    Card(
+        colors = CardDefaults.cardColors(containerColor = Color(0xFF111E31)),
+        shape = RoundedCornerShape(17.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Device access", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                Text(
+                    if (refreshKey >= 0) "Live status" else "Check status",
+                    color = Color(0xFF2BDDE0),
+                    fontSize = 10.sp
+                )
+            }
+
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                StatusChip("HUD", overlay)
+                StatusChip("Usage", usage)
+                StatusChip("DND", dnd)
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                StatusChip("HUD", overlay); StatusChip("DND", dnd); StatusChip("Usage", usage); StatusChip("Bright", brightness)
+                StatusChip("Bright", brightness)
+                StatusChip("Notifications", notifications)
+                StatusChip("Msg access", notificationListener)
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                StatusChip("Microphone", microphone)
+            }
+
+            Text("Required for in-game sidebar and session tracking", color = Color(0xFF9DB0C6), fontSize = 10.sp)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                OutlinedButton(
+                    onClick = {
+                        context.startActivity(
+                            Intent(
+                                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                Uri.parse("package:" + context.packageName)
+                            )
+                        )
+                    },
+                    modifier = Modifier.weight(1f)
+                ) { Text("HUD", fontSize = 10.sp) }
+                OutlinedButton(
+                    onClick = { context.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)) },
+                    modifier = Modifier.weight(1f)
+                ) { Text("Usage", fontSize = 10.sp) }
+                OutlinedButton(
+                    onClick = { context.startActivity(Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS)) },
+                    modifier = Modifier.weight(1f)
+                ) { Text("DND", fontSize = 10.sp) }
+            }
+
+            Text("Notifications and system tools", color = Color(0xFF9DB0C6), fontSize = 10.sp)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                OutlinedButton(
+                    onClick = {
+                        if (Build.VERSION.SDK_INT >= 33 && !notifications) {
+                            notificationsPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        }
+                    },
+                    enabled = Build.VERSION.SDK_INT >= 33 && !notifications,
+                    modifier = Modifier.weight(1f)
+                ) { Text(if (notifications) "Notifs ✓" else "POST_NOTIFS", fontSize = 9.sp) }
+                OutlinedButton(
+                    onClick = {
+                        context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                    },
+                    modifier = Modifier.weight(1f)
+                ) { Text("Msg access", fontSize = 9.sp) }
+                OutlinedButton(
+                    onClick = {
+                        context.startActivity(
+                            Intent(
+                                Settings.ACTION_MANAGE_WRITE_SETTINGS,
+                                Uri.parse("package:" + context.packageName)
+                            )
+                        )
+                    },
+                    modifier = Modifier.weight(1f)
+                ) { Text("Brightness", fontSize = 9.sp) }
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                OutlinedButton(onClick = { context.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + context.packageName))) }, modifier = Modifier.weight(1f)) { Text("HUD", fontSize = 10.sp) }
-                OutlinedButton(onClick = { context.startActivity(Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS)) }, modifier = Modifier.weight(1f)) { Text("DND", fontSize = 10.sp) }
-                OutlinedButton(onClick = { context.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)) }, modifier = Modifier.weight(1f)) { Text("Usage", fontSize = 10.sp) }
+                OutlinedButton(
+                    onClick = {
+                        if (!microphone) microphonePermission.launch(Manifest.permission.RECORD_AUDIO)
+                    },
+                    enabled = !microphone,
+                    modifier = Modifier.weight(1f)
+                ) { Text(if (microphone) "Mic ✓" else "Microphone", fontSize = 9.sp) }
             }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                OutlinedButton(onClick = { context.startActivity(Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:" + context.packageName))) }, modifier = Modifier.weight(1f)) { Text("Brightness", fontSize = 10.sp) }
-                OutlinedButton(onClick = {
-                    if (Build.VERSION.SDK_INT >= 33) notificationsPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
-                }, enabled = Build.VERSION.SDK_INT >= 33 && !notifications, modifier = Modifier.weight(1f)) { Text("Notifications", fontSize = 10.sp) }
-            }
-            Text(if (notifications) "Granted permissions are retained by Android. Screen capture asks for confirmation for each session."
-                else "Enable notifications so Android can show the required foreground-service status.",
-                color = Color(0xFF9CAFC4), fontSize = 9.sp)
+
+            Text(
+                "Usage Access tracks which app is in front. HUD permission displays the swipe grip. DND and brightness each have their own Android settings approval. Notification Access is optional and is only used for supported-message previews and media-session controls.",
+                color = Color(0xFF9CAFC4),
+                fontSize = 9.sp,
+                lineHeight = 13.sp
+            )
         }
     }
 }
